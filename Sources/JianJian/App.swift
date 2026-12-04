@@ -19,6 +19,7 @@ struct Monitor: NSViewRepresentable {
 
 struct Workspace: View {
     @StateObject private var editor = Editor()
+    @State private var showDiscussion = false
     private var busy: Bool { editor.importing || editor.exporting }
     var body: some View {
         VStack(spacing: 1) {
@@ -40,41 +41,49 @@ struct Workspace: View {
             }.padding(.horizontal, 20).frame(height: 54).background(panel)
             HStack(spacing: 1) {
                 VStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        Text("素材").font(.headline)
-                        Spacer()
-                        Button {
-                            if let url = editor.current { editor.removeSource(url) }
-                        } label: { Image(systemName: "minus") }
-                        .disabled(editor.current == nil)
-                        .accessibilityLabel("移除选中素材")
-                        .help("从素材列表移除选中视频")
-                        Button { editor.choose() } label: { Image(systemName: "plus") }.help("导入视频")
-                    }
-                    if editor.importing { ProgressView("正在读取视频…").controlSize(.small) }
-                    ScrollView {
-                        VStack(spacing: 6) {
-                            ForEach(editor.sources) { item in
-                                Button { editor.select(item.url) } label: {
-                                    HStack {
-                                        if let image = item.thumbnail {
-                                            Image(nsImage: image).resizable().scaledToFill().frame(width: 52, height: 34).clipped()
-                                        }
-                                        VStack(alignment: .leading) {
-                                            Text(item.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
-                                            Text(stamp(item.duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                    }.padding(7).background(item.url == editor.current ? mint.opacity(0.16) : .clear)
-                                        .cornerRadius(5)
-                                }.buttonStyle(.plain)
-                                .contextMenu {
-                                    Button("从素材列表移除") { editor.removeSource(item.url) }
+                    Picker("侧栏", selection: $showDiscussion) {
+                        Text("素材").tag(false)
+                        Text("讨论片段").tag(true)
+                    }.pickerStyle(.segmented).labelsHidden()
+                    if showDiscussion {
+                        DiscussionPanel(editor: editor)
+                    } else {
+                        HStack {
+                            Text("素材").font(.headline)
+                            Spacer()
+                            Button {
+                                if let url = editor.current { editor.removeSource(url) }
+                            } label: { Image(systemName: "minus") }
+                            .disabled(editor.current == nil)
+                            .accessibilityLabel("移除选中素材")
+                            .help("从素材列表移除选中视频")
+                            Button { editor.choose() } label: { Image(systemName: "plus") }.help("导入视频")
+                        }
+                        if editor.importing { ProgressView("正在读取视频…").controlSize(.small) }
+                        ScrollView {
+                            VStack(spacing: 6) {
+                                ForEach(editor.sources) { item in
+                                    Button { editor.select(item.url) } label: {
+                                        HStack {
+                                            if let image = item.thumbnail {
+                                                Image(nsImage: image).resizable().scaledToFill().frame(width: 52, height: 34).clipped()
+                                            }
+                                            VStack(alignment: .leading) {
+                                                Text(item.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                                                Text(stamp(item.duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                            }
+                                            Spacer()
+                                        }.padding(7).background(item.url == editor.current ? mint.opacity(0.16) : .clear)
+                                            .cornerRadius(5)
+                                    }.buttonStyle(.plain)
+                                    .contextMenu {
+                                        Button("从素材列表移除") { editor.removeSource(item.url) }
+                                    }
                                 }
                             }
                         }
                     }
-                }.padding(14).frame(width: 215).background(panel)
+                }.padding(14).frame(width: showDiscussion ? 278 : 215).background(panel)
                 VStack(spacing: 0) {
                     HStack { Text("播放器").font(.headline); Spacer(); Text(editor.current?.lastPathComponent ?? "").lineLimit(1).foregroundStyle(.secondary) }.padding(14)
                     ZStack {

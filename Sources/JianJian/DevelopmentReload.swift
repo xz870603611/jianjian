@@ -7,6 +7,7 @@ struct DevelopmentSession: Codable {
         let url: URL
         let start: Double
         let end: Double
+        let discussion: [DiscussionClip]?
     }
     let items: [Item]
     let current: URL?
@@ -23,6 +24,7 @@ extension Editor {
             ingest(session.items.map(\.url).filter { FileManager.default.fileExists(atPath: $0.path) }) {
                 for item in session.items {
                     if let i = self.sources.firstIndex(where: { $0.url == item.url }) {
+                        self.sources[i].discussion = item.discussion
                         let end = min(item.end, self.sources[i].duration)
                         if item.start >= 0, item.start < end {
                             self.sources[i].range.start = item.start
@@ -41,9 +43,9 @@ extension Editor {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 guard let self else { return }
                 guard FileManager.default.fileExists(atPath: request.path),
-                      !self.importing, !self.exporting, NSApp.modalWindow == nil else { continue }
+                      !self.importing, !self.exporting, self.analysisURL == nil, NSApp.modalWindow == nil else { continue }
                 let session = DevelopmentSession(items: self.sources.map {
-                    .init(url: $0.url, start: $0.range.start, end: $0.range.end)
+                    .init(url: $0.url, start: $0.range.start, end: $0.range.end, discussion: $0.discussion)
                 }, current: self.current, position: self.position)
                 do {
                     try JSONEncoder().encode(session).write(to: file, options: .atomic)

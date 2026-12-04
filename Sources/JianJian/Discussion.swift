@@ -1,0 +1,172 @@
+import AppKit
+import AVFoundation
+import ClipCore
+import SwiftUI
+
+struct DiscussionClip: Codable, Identifiable {
+    let firstID = UUID()
+    let start: Double
+    let end: Double
+    let question: String
+    let reason: String
+    let quote: String
+    var id: UUID { firstID }
+    enum CodingKeys: String, CodingKey { case start, end, question, reason, quote }
+}
+
+private struct AnalysisEvent: Decodable {
+    let status: String?
+    let clips: [DiscussionClip]?
+    let error: String?
+}
+
+private struct AnalysisFailure: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+extension Editor {
+    private var runtime: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/JianJian/analysis-v1")
+    }
+    var modelsReady: Bool {
+        FileManager.default.fileExists(atPath: runtime.appendingPathComponent("ready").path)
+    }
+    private func script(_ name: String) throws -> URL {
+        if let url = Bundle.main.url(forResource: name, withExtension: "py", subdirectory: "Analysis") {
+            return url
+        }
+        guard let url = Bundle.module.url(forResource: name, withExtension: "py", subdirectory: "Analysis") else {
+            throw AnalysisFailure(message: "未找到分析组件，请重新构建剪见。")
+        }
+        return url
+    }
+
+    func analyze() {
+        guard let source = clip, analysisURL == nil else { return }
+        analysisURL = source.url
+        analysisStatus = "正在检查音轨…"
+        analysisTask = Task {
+            defer { analysisURL = nil; analysisTask = nil; analysisProcess = nil }
+            do {
+                guard try await !AVURLAsset(url: source.url).loadTracks(withMediaType: .audio).isEmpty else {
+                    throw AnalysisFailure(message: "这个视频没有音轨，无法从对白中识别讨论片段。")
+                }
+                if !modelsReady {
+                    let interpreters = ["/opt/homebrew/bin/python3.11", "/Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11"]
+                    guard let python = interpreters.first(where: FileManager.default.isExecutableFile(atPath:)) else {
+                        throw AnalysisFailure(message: "首次安装本地分析组件需要 Python 3.11。可使用 brew install python@3.11 安装。")
+                    }
+                    analysisStatus = "首次准备分析组件和模型…"
+                    _ = try await runAnalysisProcess(python, arguments: [try script("setup").path])
+                }
+                try Task.checkCancellation()
+                analysisStatus = "正在加载本地语音模型…"
+                let items = try await runAnalysisProcess(runtime.appendingPathComponent("venv/bin/python").path,
+                    arguments: [try script("analyze").path, source.url.path, String(source.duration)])
+                guard let items else { throw AnalysisFailure(message: "分析未返回结果，请重试。") }
+                if let i = sources.firstIndex(where: { $0.url == source.url }) {
+                    sources[i].discussion = items.filter { $0.start >= 0 && $0.end > $0.start && $0.end <= source.duration }
+                }
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func runAnalysisProcess(_ executable: String, arguments: [String]) async throws -> [DiscussionClip]? {
+        try Task.checkCancellation()
+        let process = Process()
+        let stream = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        var environment = ProcessInfo.processInfo.environment
+        environment["PYTHONDONTWRITEBYTECODE"] = "1"
+        environment["PYTHONUNBUFFERED"] = "1"
+        process.environment = environment
+        process.standardOutput = stream
+        process.standardError = stream
+        try process.run()
+        analysisProcess = process
+        var lastMessage = ""
+        var reportedError: String?
+        var clips: [DiscussionClip]?
+        for try await line in stream.fileHandleForReading.bytes.lines {
+            if let event = try? JSONDecoder().decode(AnalysisEvent.self, from: Data(line.utf8)) {
+                if let status = event.status { analysisStatus = status }
+                if let error = event.error { reportedError = error }
+                if let result = event.clips { clips = result }
+            } else if !line.isEmpty {
+                lastMessage = String(line.prefix(420))
+            }
+        }
+        process.waitUntilExit()
+        analysisProcess = nil
+        try Task.checkCancellation()
+        guard process.terminationStatus == 0, reportedError == nil else {
+            throw AnalysisFailure(message: reportedError ?? (lastMessage.isEmpty ? "本地分析组件运行失败。" : lastMessage))
+        }
+        return clips
+    }
+
+    func cancelAnalysis() {
+        analysisTask?.cancel()
+        if let process = analysisProcess, process.isRunning { process.terminate() }
+    }
+    func chooseDiscussion(_ item: DiscussionClip) {
+        guard let i = index else { return }
+        sources[i].range = ClipRange(start: item.start, end: item.end)
+        result = nil
+        seek(item.start)
+        toggle()
+    }
+}
+
+struct DiscussionPanel: View {
+    @ObservedObject var editor: Editor
+    @State private var confirmSetup = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if editor.analysisURL != nil {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(editor.analysisStatus).font(.caption)
+                    Spacer()
+                    Button("取消") { editor.cancelAnalysis() }
+                }
+            } else {
+                Button(editor.clip?.discussion == nil ? "分析争议片段" : "重新分析") {
+                    if editor.modelsReady { editor.analyze() } else { confirmSetup = true }
+                }.disabled(editor.clip == nil)
+            }
+            if let items = editor.clip?.discussion {
+                if items.isEmpty {
+                    Text("本次未找到有明确分歧的片段。").foregroundStyle(.secondary)
+                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(items) { item in
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(item.question).font(.headline)
+                                Text(stamp(item.start) + " – " + stamp(item.end)).font(.caption.monospacedDigit())
+                                Text(item.reason).font(.caption)
+                                Text("原话 · " + item.quote).font(.caption).foregroundStyle(.secondary).lineLimit(4)
+                                Button("选中并试听") { editor.chooseDiscussion(item) }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                            Divider()
+                        }
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .alert("准备本地分析模型？", isPresented: $confirmSetup) {
+            Button("下载并分析") { editor.analyze() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("首次使用需联网下载约 1.4 GB 模型和运行组件。普通话转写与观点分析均在这台 Mac 上完成。")
+        }
+    }
+}

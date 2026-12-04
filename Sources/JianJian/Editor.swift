@@ -8,6 +8,7 @@ struct Source: Identifiable {
     let url: URL
     let duration: Double
     var thumbnail: NSImage?
+    var discussion: [DiscussionClip]?
     var waveform: Waveform = .loading
     var range: ClipRange
     var id: URL { url }
@@ -28,6 +29,10 @@ func stamp(_ seconds: Double) -> String {
     @Published var progress = 0.0
     @Published var error: String?
     @Published var result: URL?
+    @Published var analysisURL: URL?
+    @Published var analysisStatus = ""
+    var analysisProcess: Process?
+    var analysisTask: Task<Void, Never>?
     let player = AVPlayer()
     var observer: Any?
     var boundary: Any?
@@ -85,6 +90,7 @@ func stamp(_ seconds: Double) -> String {
     func removeSource(_ url: URL) {
         guard !importing, !exporting,
               let removed = sources.firstIndex(where: { $0.url == url }) else { return }
+        if analysisURL == url { cancelAnalysis() }
         sources.remove(at: removed)
         guard current == url else { return }
         if sources.isEmpty {
