@@ -138,11 +138,13 @@ func stamp(_ seconds: Double) -> String {
         sources[i].range = start ? ClipRange(start: p, end: r.end) : ClipRange(start: r.start, end: p)
         result = nil
     }
-    func save() {
+    func save(discussion: DiscussionClip? = nil) {
         guard let clip, !exporting else { return }
+        let range = discussion.map { ClipRange(start: $0.start, end: $0.end) } ?? clip.range
+        let suffix = discussion.map { "-讨论片段-" + stamp($0.start).replacingOccurrences(of: ":", with: "-") } ?? "-片段"
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.mpeg4Movie]
-        panel.nameFieldStringValue = clip.url.deletingPathExtension().lastPathComponent + "-片段.mp4"
+        panel.nameFieldStringValue = clip.url.deletingPathExtension().lastPathComponent + suffix + ".mp4"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         pause()
         exporting = true
@@ -157,7 +159,7 @@ func stamp(_ seconds: Double) -> String {
             }
             defer { monitor.cancel(); session = nil; exporting = false }
             do {
-                try await exportClip(source: clip.url, range: clip.range, destination: url) { self.session = $0 }
+                try await exportClip(source: clip.url, range: range, destination: url) { self.session = $0 }
                 result = url
             } catch is CancellationError {} catch { self.error = error.localizedDescription }
         }

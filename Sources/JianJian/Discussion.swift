@@ -161,7 +161,11 @@ struct DiscussionPanel: View {
                                 Text(stamp(item.start) + " – " + stamp(item.end)).font(.caption.monospacedDigit())
                                 Text(item.reason).font(.caption)
                                 Text("原话 · " + item.quote).font(.caption).foregroundStyle(.secondary).lineLimit(4)
-                                Button("选中并试听") { editor.chooseDiscussion(item) }
+                                HStack {
+                                    Button("选中并试听") { editor.chooseDiscussion(item) }
+                                    Button("导出 MP4…") { editor.save(discussion: item) }
+                                        .help("导出卡片标出的时间范围")
+                                }
                             }.frame(maxWidth: .infinity, alignment: .leading)
                             Divider()
                         }
