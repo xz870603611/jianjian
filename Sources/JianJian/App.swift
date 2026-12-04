@@ -19,7 +19,7 @@ struct Monitor: NSViewRepresentable {
 
 struct Workspace: View {
     @StateObject private var editor = Editor()
-    @State private var showDiscussion = false
+    @AppStorage("showDiscussionPanel") private var showDiscussion = false
     private var busy: Bool { editor.importing || editor.exporting }
     var body: some View {
         VStack(spacing: 1) {
@@ -145,6 +145,7 @@ struct Workspace: View {
                 } else { Text("导入后，在时间线上定位并设置入点和出点。").foregroundStyle(.secondary).frame(height: 50) }
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(panel).disabled(busy)
         }
+        .onChange(of: editor.analysisURL) { if $0 != nil { showDiscussion = true } }
         .frame(minWidth: 800, minHeight: 520)
         .background(Color.black).preferredColorScheme(.dark).tint(mint)
         .dropDestination(for: URL.self) { urls, _ in

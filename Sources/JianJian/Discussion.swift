@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import ClipCore
+import CryptoKit
 import SwiftUI
 
 struct DiscussionClip: Codable, Identifiable {
@@ -43,6 +44,11 @@ extension Editor {
         return url
     }
 
+    func analysisRevision() -> String? {
+        guard let url = try? script("analyze"), let data = try? Data(contentsOf: url) else { return nil }
+        return Data(SHA256.hash(data: data)).base64EncodedString()
+    }
+
     func analyze() {
         guard let source = clip, analysisURL == nil else { return }
         analysisURL = source.url
@@ -63,10 +69,12 @@ extension Editor {
                 }
                 try Task.checkCancellation()
                 analysisStatus = "正在加载本地语音模型…"
+                let revision = analysisRevision()
                 let items = try await runAnalysisProcess(runtime.appendingPathComponent("venv/bin/python").path,
                     arguments: [try script("analyze").path, source.url.path, String(source.duration)])
                 guard let items else { throw AnalysisFailure(message: "分析未返回结果，请重试。") }
                 if let i = sources.firstIndex(where: { $0.url == source.url }) {
+                    sources[i].discussionRevision = revision
                     sources[i].discussion = items.filter { $0.start >= 0 && $0.end > $0.start && $0.end <= source.duration }
                 }
             } catch {
@@ -141,7 +149,7 @@ struct DiscussionPanel: View {
                     if editor.modelsReady { editor.analyze() } else { confirmSetup = true }
                 }.disabled(editor.clip == nil)
             }
-            if let items = editor.clip?.discussion {
+            if editor.analysisURL != editor.current, let items = editor.clip?.discussion {
                 if items.isEmpty {
                     Text("本次未找到有明确分歧的片段。").foregroundStyle(.secondary)
                 }
