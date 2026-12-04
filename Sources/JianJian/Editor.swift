@@ -42,6 +42,9 @@ func stamp(_ seconds: Double) -> String {
                 self.playing = self.player.rate != 0
             }
         }
+        #if DEBUG
+        enableDevelopmentReload()
+        #endif
     }
     func choose() {
         let panel = NSOpenPanel()
@@ -49,11 +52,11 @@ func stamp(_ seconds: Double) -> String {
         panel.allowsMultipleSelection = true
         if panel.runModal() == .OK { ingest(panel.urls) }
     }
-    func ingest(_ urls: [URL]) {
+    func ingest(_ urls: [URL], onCompletion: (() -> Void)? = nil) {
         guard !importing, !exporting else { return }
         importing = true
         Task {
-            defer { importing = false }
+            defer { importing = false; onCompletion?() }
             var failures = [String]()
             for url in urls {
                 if sources.contains(where: { $0.url == url }) { select(url); continue }

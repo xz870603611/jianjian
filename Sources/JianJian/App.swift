@@ -141,6 +141,6 @@ struct Workspace: View {
 
 @main struct JianJianApp: App {
     var body: some Scene {
-        Window("剪见", id: "editor") { Workspace() }.defaultSize(width: 1100, height: 710)
+        Window(ProcessInfo.processInfo.environment["JIANJIAN_DEV_SESSION"] == nil ? "剪见" : "剪见 · 开发版", id: "editor") { Workspace() }.defaultSize(width: 1100, height: 710)
     }
 }

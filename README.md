@@ -23,6 +23,10 @@ codex plugin add jianjian@jianjian-tools
 
 将视频拖入窗口，或点击素材区的加号。点击或拖动时间线定位播放头，按 I 设置入点，按 O 设置出点，空格试听选区。点击“导出 MP4”选择保存位置。
 
+## 开发时自动刷新
+
+在仓库目录执行 `./scripts/dev.py`（Python 3.8+、Swift 5.9+）。保存 Swift 文件后会自动增量编译并重启独立的“剪见 · 开发版”窗口。编译失败可在终端查看错误，修正并保存后会继续刷新。导入或导出进行中时会等到操作结束。素材路径、入出点和播放位置保存在本机的 `.build/development/session.json`，刷新后以暂停状态恢复。终端按 Ctrl+C 停止监听。
+
 ## 开发
 
 使用 macOS 13 或更新版本、Swift 5.9 工具链。用 Xcode 打开 Package.swift 运行 JianJian，也可以在仓库内执行：
