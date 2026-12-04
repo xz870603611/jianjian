@@ -1,0 +1,17 @@
+{
+  "name": "jianjian",
+  "version": "0.2.0",
+  "description": "在 Apple 芯片 Mac 上读取视频信息并按时间剪辑 MP4。",
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "剪见",
+        "shortDescription": "读取本地视频信息，按时间段剪出 MP4。",
+        "longDescription": "在 macOS 13 及以上版本的 Apple 芯片 Mac 上调用剪见。提供本地视频时长、画面大小、音轨数量查询，以及指定时间段的 MP4 导出。",
+        "developerName": "剪见",
+        "category": "Productivity"
+      }
+    }
+  }
+}
