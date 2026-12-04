@@ -8,6 +8,7 @@ struct Source: Identifiable {
     let url: URL
     let duration: Double
     var thumbnail: NSImage?
+    var waveform: Waveform = .loading
     var range: ClipRange
     var id: URL { url }
 }

@@ -98,13 +98,22 @@ struct Workspace: View {
                         let width = geo.size.width
                         ZStack(alignment: .leading) {
                             RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.08))
-                            Rectangle().fill(mint.opacity(0.48)).frame(width: width * (clip.range.end - clip.range.start) / clip.duration)
+                            Rectangle().fill(mint.opacity(0.23)).frame(width: width * (clip.range.end - clip.range.start) / clip.duration)
                                 .offset(x: width * clip.range.start / clip.duration)
+                            WaveformView(waveform: clip.waveform, color: mint)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .allowsHitTesting(false)
                             Rectangle().fill(.white).frame(width: 2).offset(x: min(width-2, width * editor.position / clip.duration))
                         }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance: 0).onChanged { value in
                             editor.seek(value.location.x / width * clip.duration)
                         }).accessibilityLabel("时间线，拖动定位播放头")
-                    }.frame(height: 35)
+                    }.frame(height: 48)
+                    .task(id: clip.id) {
+                        guard case .loading = clip.waveform else { return }
+                        let waveform = (try? await Waveform.read(url: clip.url, duration: clip.duration)) ?? .unavailable
+                        guard !Task.isCancelled, let index = editor.index, editor.sources[index].id == clip.id else { return }
+                        editor.sources[index].waveform = waveform
+                    }
                     HStack {
                         Button("设为入点  I") { editor.mark(true) }.keyboardShortcut("i", modifiers: [])
                         Text(stamp(clip.range.start))
