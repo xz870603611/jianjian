@@ -37,7 +37,7 @@ func stamp(_ seconds: Double) -> String {
     init() {
         observer = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in
-                guard let self, time.seconds.isFinite else { return }
+                guard let self, self.current != nil, time.seconds.isFinite else { return }
                 self.position = time.seconds
                 self.playing = self.player.rate != 0
             }
@@ -82,6 +82,22 @@ func stamp(_ seconds: Double) -> String {
         playing = false
         if let boundary { player.removeTimeObserver(boundary); self.boundary = nil }
     }
+    func removeSource(_ url: URL) {
+        guard !importing, !exporting,
+              let removed = sources.firstIndex(where: { $0.url == url }) else { return }
+        sources.remove(at: removed)
+        guard current == url else { return }
+        if sources.isEmpty {
+            pause()
+            player.replaceCurrentItem(with: nil)
+            current = nil
+            result = nil
+            position = 0
+        } else {
+            select(sources[min(removed, sources.count - 1)].url)
+        }
+    }
+
     func select(_ url: URL) {
         pause()
         current = url

@@ -43,6 +43,12 @@ struct Workspace: View {
                     HStack {
                         Text("素材").font(.headline)
                         Spacer()
+                        Button {
+                            if let url = editor.current { editor.removeSource(url) }
+                        } label: { Image(systemName: "minus") }
+                        .disabled(editor.current == nil)
+                        .accessibilityLabel("移除选中素材")
+                        .help("从素材列表移除选中视频")
                         Button { editor.choose() } label: { Image(systemName: "plus") }.help("导入视频")
                     }
                     if editor.importing { ProgressView("正在读取视频…").controlSize(.small) }
@@ -62,6 +68,9 @@ struct Workspace: View {
                                     }.padding(7).background(item.url == editor.current ? mint.opacity(0.16) : .clear)
                                         .cornerRadius(5)
                                 }.buttonStyle(.plain)
+                                .contextMenu {
+                                    Button("从素材列表移除") { editor.removeSource(item.url) }
+                                }
                             }
                         }
                     }
