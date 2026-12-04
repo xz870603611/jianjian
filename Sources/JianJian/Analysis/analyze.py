@@ -170,6 +170,8 @@ def select(lines):
             candidates.append(dict(start=start, end=end, question=question.strip(), reason=reason.strip(),
                                    quote=quote))
     value_comparisons(lines, candidates)
+    for candidate in candidates:
+        candidate["captions"] = [r for r in lines if r["end"] > candidate["start"] and r["start"] < candidate["end"]]
     return sorted(candidates, key=lambda c: c["start"])
 
 

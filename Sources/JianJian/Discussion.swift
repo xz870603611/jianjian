@@ -3,8 +3,11 @@ import AVFoundation
 import ClipCore
 import CryptoKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct DiscussionClip: Codable, Identifiable {
+    struct Caption: Codable { let start: Double; let end: Double; let text: String }
+    let captions: [Caption]?
     let firstID = UUID()
     let start: Double
     let end: Double
@@ -12,7 +15,7 @@ struct DiscussionClip: Codable, Identifiable {
     let reason: String
     let quote: String
     var id: UUID { firstID }
-    enum CodingKeys: String, CodingKey { case start, end, question, reason, quote }
+    enum CodingKeys: String, CodingKey { case start, end, question, reason, quote, captions }
 }
 
 private struct AnalysisEvent: Decodable {
@@ -118,6 +121,47 @@ extension Editor {
         return clips
     }
 
+    func finishDiscussion(_ item: DiscussionClip) {
+        guard let clip, !exporting, analysisURL == nil else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.mpeg4Movie]
+        panel.nameFieldStringValue = clip.url.deletingPathExtension().lastPathComponent
+            + "-成片-" + stamp(item.start).replacingOccurrences(of: ":", with: "-") + ".mp4"
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        guard destination.resolvingSymlinksInPath().standardizedFileURL != clip.url.resolvingSymlinksInPath().standardizedFileURL
+        else { error = "请选择新的成片路径，保留原视频。"; return }
+        pause()
+        result = nil
+        analysisURL = clip.url
+        analysisStatus = "正在准备成片…"
+        analysisTask = Task {
+            let files = FileManager.default
+            let stage = destination.deletingLastPathComponent().appendingPathComponent(".jianjian-" + UUID().uuidString)
+            defer {
+                try? files.removeItem(at: stage)
+                analysisURL = nil; analysisTask = nil; analysisProcess = nil
+            }
+            do {
+                struct Job: Encodable { let source: String; let duration: Double; let item: DiscussionClip }
+                try files.createDirectory(at: stage, withIntermediateDirectories: false)
+                let job = stage.appendingPathComponent("job.json")
+                try JSONEncoder().encode(Job(source: clip.url.path, duration: clip.duration, item: item)).write(to: job)
+                _ = try await runAnalysisProcess(runtime.appendingPathComponent("venv/bin/python").path,
+                                                 arguments: [try script("finish").path, job.path])
+                try Task.checkCancellation()
+                let rendered = stage.appendingPathComponent("render.mp4")
+                if files.fileExists(atPath: destination.path) {
+                    _ = try files.replaceItemAt(destination, withItemAt: rendered)
+                } else {
+                    try files.moveItem(at: rendered, to: destination)
+                }
+                if current == clip.url { result = destination }
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+    }
+
     func cancelAnalysis() {
         analysisTask?.cancel()
         if let process = analysisProcess, process.isRunning { process.terminate() }
@@ -166,6 +210,11 @@ struct DiscussionPanel: View {
                                     Button("导出 MP4…") { editor.save(discussion: item) }
                                         .help("导出卡片标出的时间范围")
                                 }
+                                Button {
+                                    editor.finishDiscussion(item)
+                                } label: {
+                                    Label("生成成片…", systemImage: "wand.and.stars")
+                                }.buttonStyle(.borderedProminent).disabled(editor.analysisURL != nil)
                             }.frame(maxWidth: .infinity, alignment: .leading)
                             Divider()
                         }

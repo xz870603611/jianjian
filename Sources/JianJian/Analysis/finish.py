@@ -1,0 +1,205 @@
+"""Render a vertical discussion clip locally using the existing analysis runtime."""
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import subprocess
+import sys
+import wave
+
+import imageio_ffmpeg
+import numpy as np
+
+from analyze import emit, transcribe
+from setup import terminate_with_children
+
+FF = imageio_ffmpeg.get_ffmpeg_exe()
+INTRO = 2.6
+RATE = 48000
+
+
+def ff(args, cwd=None):
+    subprocess.run([FF, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *args],
+                   cwd=cwd, check=True)
+
+
+def hook(item):
+    quote = item["quote"]
+    comparison = re.search(r"比([\u4e00-\u9fff]{1,6}?)(更好|更强|好|强)[，。！？,\s]?", quote)
+    if comparison:
+        lead = "说是不亏，" if "不亏" in quote else ""
+        headline = "真比" + comparison[1] + comparison[2] + "？"
+        return headline, lead + headline
+    title = item["question"].strip()
+    if not title.endswith(("?", "？")):
+        title = "你认同这个说法吗？"
+    return title, title if len(title) <= 15 else "这个判断，你同意吗？"
+
+
+def soundbed(path, length, seed, accent):
+    # Plucked chords, a light bass pulse, and two short editorial accents.
+    rng = np.random.default_rng(seed)
+    beat = 60 / (94 + seed % 16)
+    root = [48, 50, 53, 55][seed % 4]
+    bed = np.zeros(int((length + 0.05) * RATE), dtype=np.float32)
+
+    def note(at, duration, pitch, level, decay, glide=0):
+        start = max(0, int(at * RATE))
+        count = min(int(duration * RATE), len(bed) - start)
+        if count <= 0:
+            return
+        t = np.arange(count) / RATE
+        hz = 440 * 2 ** ((pitch - 69) / 12)
+        phase = 2 * np.pi * (hz * t + glide * t * t)
+        envelope = np.minimum(t / 0.012, 1) * np.exp(-t * decay) * np.minimum((duration-t)/0.025, 1)
+        bed[start:start+count] += (np.sin(phase) + 0.18*np.sin(phase*2)) * level * envelope
+
+    for step in range(math.ceil(length / beat)):
+        chord = root + [0, 5, 3, 7][(step // 8) % 4]
+        if step % 4 == 0:
+            note(step*beat, beat*1.8, chord-12, 0.06, 2.6)
+        note(step*beat + beat/2, beat, chord + [12, 15, 19][int(rng.integers(3))], 0.025, 6)
+    for at in [INTRO-0.14, accent]:
+        note(at, 0.19, 77, 0.095, 13, 360)
+    fade = min(len(bed), int(0.45 * RATE))
+    bed[-fade:] *= np.linspace(1, 0, fade)
+    with wave.open(str(path), "wb") as output:
+        output.setparams((1, 2, RATE, 0, "NONE", ""))
+        output.writeframes((bed * 32767).astype("<i2").tobytes())
+
+
+def timecode(t):
+    cs = round(max(0, t) * 100)
+    return f"{cs//360000}:{cs//6000%60:02}:{cs//100%60:02}.{cs%100:02}"
+
+
+def safe(text):
+    return re.sub(r"[{}\\\r\n]", "", text).strip()
+
+
+def wrap(text, width):
+    return r"\N".join(text[i:i+width] for i in range(0, len(text), width))
+
+
+def captions(item, rows, source_name):
+    cues = []
+    for row in rows:
+        text = safe(row["text"])
+        # Use the source title to disambiguate homophones in game commentary.
+        for reference, heard in [("貔貅", "皮修"), ("血赚", "血转"), ("神兜兜", "神兽兽")]:
+            if reference in source_name:
+                text = text.replace(heard, reference)
+        # Whisper can emit a repeated token for an entire music/noise interval.
+        if re.search(r"(.{1,8})\1{6,}", text):
+            continue
+        chunks = [p for p in re.split(r"[，,。！？!?；;]+", text) if p.strip()]
+        phrases = []
+        for chunk in chunks:
+            chunk = chunk.strip()
+            phrases.extend(chunk[i:i+15] for i in range(0, len(chunk), 15))
+        start = max(item["start"], row["start"]) - item["start"]
+        end = min(item["end"], row["end"]) - item["start"]
+        if not phrases or end <= start:
+            continue
+        total = sum(map(len, phrases))
+        cursor = start
+        for phrase in phrases:
+            finish = cursor + (end-start) * len(phrase)/total
+            cues.append((INTRO+cursor, INTRO+finish, phrase))
+            cursor = finish
+    return cues
+
+
+def make_overlay(path, title, voice, cues, duration, accent, sticker):
+    header = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+ScaledBorderAndShadow: yes
+WrapStyle: 2
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Base,Heiti SC,58,&H00FFFFFF,&H00FFFFFF,&H00201C18,&H70201C18,-1,0,0,0,100,100,0,0,1,3,1,5,40,40,40,1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    events = []
+    def add(a,b,style,text,layer=1):
+        events.append(f"Dialogue: {layer},{timecode(a)},{timecode(b)},Base,,0,0,0,,{{{style}}}{text}")
+    add(0,INTRO,r"\an7\pos(68,135)\fs33\bord1","AI 合成口播")
+    add(0,INTRO,r"\an5\pos(520,440)\fs84\bord3\1c&H8DF8D5&", wrap(safe(title),10))
+    if voice != title:
+        add(0,INTRO,r"\pos(508,1470)\fs54",wrap(safe(voice),14))
+    for a,b,text in cues:
+        add(a,min(b,duration),r"\pos(510,1515)\fs58\bord5\shad2",safe(text))
+    # An original cut-paper reaction face with an irregular white edge and ink features.
+    start, end = accent, min(duration, accent+1.35)
+    if end-start > 0.2:
+        anchor = r"\an7\pos(88,1350)\frz5\fad(80,140)"
+        polygon = "m 4 12 l 28 16 42 0 63 14 90 6 98 27 119 36 110 57 121 76 100 87 91 106 65 99 44 112 30 91 7 91 13 64 0 46 14 34"
+        add(start,end,anchor+r"\p1\1c&H8DF8D5&\3c&HFFFFFF&\bord6\shad3",polygon,2)
+        add(start,end,anchor+r"\p1\bord0\shad0\1c&H28221B&",
+            "m 33 40 l 44 40 44 52 33 52 m 74 40 l 85 40 85 52 74 52 m 46 67 b 54 78 67 78 75 64 l 71 62 b 64 68 56 70 50 64",3)
+        add(start,end,r"\an7\pos(225,1382)\fs44\bord4\fad(80,140)",sticker,3)
+    path.write_text(header+"\n".join(events)+"\n",encoding="utf-8")
+
+
+def render(job, temp):
+    item = job["item"]
+    start, span = item["start"], item["end"] - item["start"]
+    if span <= 0:
+        raise ValueError("所选片段为空。")
+    rows = item.get("captions")
+    if rows is None:
+        emit(status="正在读取原声字幕…")
+        rows = [r for r in transcribe(job["source"], job["duration"]) if r["end"] > start and r["start"] < start+span]
+    cues = captions(item, rows, Path(job["source"]).stem)
+    if not cues:
+        raise ValueError("未识别到可用的对白字幕，请选择有清晰原声的片段。")
+    title, voice = hook(item)
+    emit(status="正在制作开场口播与配乐…")
+    subprocess.run(["/usr/bin/say","-v","Tingting","-r","215","--file-format=WAVE","--data-format=LEI16@24000","-o",str(temp/"voice.wav"),voice],check=True)
+    with wave.open(str(temp/"voice.wav"), "rb") as audio:
+        spoken = audio.getnframes()/audio.getframerate()
+    if spoken <= 0:
+        raise ValueError("普通话声音不可用，请在 macOS 中安装婷婷语音。")
+    accent_cue = next((c for c in cues if re.search("不亏|值得|反对|不同意|但是|不过|比.{1,6}好",c[2])),cues[len(cues)//2])
+    accent = accent_cue[0]
+    sticker = "值吗？" if re.search("值|亏|赚|划算",item["quote"]) else "听听理由"
+    soundbed(temp/"bed.wav", INTRO+span,int.from_bytes(hashlib.sha256(item["quote"].encode()).digest()[:4],"big"),accent)
+    make_overlay(temp/"overlay.ass",title,voice,cues,INTRO+span,accent,sticker)
+    preview_time = min(start+max(0,span-0.12),start+accent-INTRO)
+    emit(status="正在合成竖屏画面、贴纸和字幕…")
+    filters = []
+    for i in (0,1):
+        timing = f"tpad=stop_mode=clone:stop_duration={INTRO},trim=duration={INTRO}," if i == 0 else ""
+        filters.extend([f"[{i}:v]fps=30,{timing}setpts=PTS-STARTPTS,setsar=1,split=2[plate{i}][main{i}]",
+            f"[plate{i}]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=12:2,eq=brightness=-0.17:saturation=0.75,scale=1080:1920[bg{i}]",
+            f"[main{i}]scale=1080:1420:force_original_aspect_ratio=decrease:force_divisible_by=2[fg{i}]",
+            f"[bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2-25,setsar=1,format=yuv420p[v{i}]"])
+    tempo=max(0.75,spoken/(INTRO-0.3))
+    filters.extend(["[v0][v1]concat=n=2:v=1:a=0,ass=overlay.ass[v]",
+        f"[2:a]aresample=48000,atempo={tempo:.4f},adelay=80,apad,atrim=duration={INTRO},aformat=channel_layouts=stereo[intro]",
+        f"[1:a:0]aresample=48000,apad,atrim=duration={span},aformat=channel_layouts=stereo[body]",
+        "[intro][body]concat=n=2:v=0:a=1,asplit[voice][key]",
+        "[3:a]aformat=channel_layouts=stereo[music]",
+        "[music][key]sidechaincompress=threshold=0.04:ratio=4:attack=20:release=280[duck]",
+        "[voice][duck]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.95:latency=1[a]"])
+    ff(["-ss",str(preview_time),"-t",str(min(INTRO,start+span-preview_time)),"-i",job["source"],
+        "-ss",str(start),"-t",str(span),"-i",job["source"],"-i","voice.wav","-i","bed.wav",
+        "-filter_complex_threads","3","-filter_complex",";".join(filters),"-map","[v]","-map","[a]",
+        "-c:v","libx264","-threads","4","-preset","veryfast","-crf","20","-c:a","aac","-b:a","192k",
+        "-movflags","+faststart+use_metadata_tags","-metadata",f"title={title}",
+        "-metadata","comment=开场含AI合成口播；字幕由语音识别生成。","render.mp4"],temp)
+
+
+if __name__ == "__main__":
+    terminate_with_children()
+    try:
+        job_file = Path(sys.argv[1]).resolve()
+        render(json.loads(job_file.read_text()),job_file.parent)
+    except Exception as exc:
+        emit(error=str(exc) or type(exc).__name__)
+        sys.exit(1)
