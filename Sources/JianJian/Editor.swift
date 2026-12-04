@@ -1,0 +1,137 @@
+import AppKit
+import AVKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct Source: Identifiable {
+    let url: URL
+    let duration: Double
+    var thumbnail: NSImage?
+    var range: ClipRange
+    var id: URL { url }
+}
+
+func stamp(_ seconds: Double) -> String {
+    let n = Int(max(0, seconds) * 100)
+    return String(format: "%02d:%02d.%02d", n / 6000, n / 100 % 60, n % 100)
+}
+
+@MainActor final class Editor: ObservableObject {
+    @Published var sources: [Source] = []
+    @Published var current: URL?
+    @Published var position = 0.0
+    @Published var playing = false
+    @Published var importing = false
+    @Published var exporting = false
+    @Published var progress = 0.0
+    @Published var error: String?
+    @Published var result: URL?
+    let player = AVPlayer()
+    var observer: Any?
+    var boundary: Any?
+    var session: AVAssetExportSession?
+    var index: Int? { sources.firstIndex { $0.url == current } }
+    var clip: Source? { index.map { sources[$0] } }
+    init() {
+        observer = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] time in
+            Task { @MainActor [weak self] in
+                guard let self, time.seconds.isFinite else { return }
+                self.position = time.seconds
+                self.playing = self.player.rate != 0
+            }
+        }
+    }
+    func choose() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.movie]
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK { ingest(panel.urls) }
+    }
+    func ingest(_ urls: [URL]) {
+        guard !importing, !exporting else { return }
+        importing = true
+        Task {
+            defer { importing = false }
+            var failures = [String]()
+            for url in urls {
+                if sources.contains(where: { $0.url == url }) { select(url); continue }
+                do {
+                    let asset = AVURLAsset(url: url)
+                    let d = try await asset.load(.duration).seconds
+                    guard d.isFinite, d > 0, try await asset.load(.isPlayable),
+                          try await !asset.loadTracks(withMediaType: .video).isEmpty else { throw MediaError.invalid }
+                    let generator = AVAssetImageGenerator(asset: asset)
+                    generator.appliesPreferredTrackTransform = true
+                    generator.maximumSize = CGSize(width: 240, height: 150)
+                    let frame = try? await generator.image(at: .zero)
+                    let image = frame.map { NSImage(cgImage: $0.image, size: .zero) }
+                    sources.append(Source(url: url, duration: d, thumbnail: image, range: ClipRange(start: 0, end: d)))
+                    select(url)
+                } catch { failures.append(url.lastPathComponent + " · " + error.localizedDescription) }
+            }
+            if !failures.isEmpty { error = failures.joined(separator: "\n") }
+        }
+    }
+    func pause() {
+        player.pause()
+        playing = false
+        if let boundary { player.removeTimeObserver(boundary); self.boundary = nil }
+    }
+    func select(_ url: URL) {
+        pause()
+        current = url
+        result = nil
+        player.replaceCurrentItem(with: AVPlayerItem(url: url))
+        seek(clip?.range.start ?? 0)
+    }
+    func seek(_ value: Double) {
+        pause()
+        position = min(max(0, value), clip?.duration ?? 0)
+        player.seek(to: CMTime(seconds: position, preferredTimescale: 60000), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+    func toggle() {
+        guard let clip else { return }
+        if playing { pause(); return }
+        if position < clip.range.start || position >= clip.range.end - 0.015 { seek(clip.range.start) }
+        if let boundary { player.removeTimeObserver(boundary); self.boundary = nil }
+        let end = clip.range.timeRange.end
+        boundary = player.addBoundaryTimeObserver(forTimes: [NSValue(time: end)], queue: .main) { [weak self] in
+            Task { @MainActor [weak self] in self?.pause() }
+        }
+        player.play()
+        playing = true
+    }
+    func mark(_ start: Bool) {
+        guard let i = index else { return }
+        let p = max(0, min(position, sources[i].duration))
+        let r = sources[i].range
+        guard start ? p < r.end : p > r.start else { error = "入点需要早于出点。"; return }
+        pause()
+        sources[i].range = start ? ClipRange(start: p, end: r.end) : ClipRange(start: r.start, end: p)
+        result = nil
+    }
+    func save() {
+        guard let clip, !exporting else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.mpeg4Movie]
+        panel.nameFieldStringValue = clip.url.deletingPathExtension().lastPathComponent + "-片段.mp4"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        pause()
+        exporting = true
+        result = nil
+        progress = 0
+        Task {
+            let monitor = Task {
+                while !Task.isCancelled {
+                    progress = Double(session?.progress ?? 0)
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                }
+            }
+            defer { monitor.cancel(); session = nil; exporting = false }
+            do {
+                try await exportClip(source: clip.url, range: clip.range, destination: url) { self.session = $0 }
+                result = url
+            } catch is CancellationError {} catch { self.error = error.localizedDescription }
+        }
+    }
+}
