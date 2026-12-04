@@ -1,3 +1,9 @@
 // swift-tools-version: 5.9
 import PackageDescription
-let package = Package(name: "JianJian", platforms: [.macOS(.v13)], targets: [.executableTarget(name: "JianJian")])
+let package = Package(
+    name: "JianJian", platforms: [.macOS(.v13)],
+    targets: [
+        .target(name: "ClipCore"),
+        .executableTarget(name: "JianJian", dependencies: ["ClipCore"]),
+        .executableTarget(name: "JianJianMCP", dependencies: ["ClipCore"])
+    ])

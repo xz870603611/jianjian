@@ -1,6 +1,6 @@
 # 剪见
 
-macOS 本地视频切片工具。0.1.0 支持批量导入、素材切换、按入点和出点预览，以及带原声音轨的 MP4 导出。当前剪辑选区仅保存在本次会话。
+macOS 本地视频切片工具。0.2.0 支持批量导入、素材切换、按入点和出点预览，以及带原声音轨的 MP4 导出。当前剪辑选区仅保存在本次会话。
 
 ## 使用
 
@@ -11,7 +11,17 @@ macOS 本地视频切片工具。0.1.0 支持批量导入、素材切换、按�
 使用 macOS 13 或更新版本、Swift 5.9 工具链。用 Xcode 打开 Package.swift 运行 JianJian，也可以在仓库内执行：
 
 ```sh
-swift run
+swift run JianJian
 ```
 
 执行 `scripts/package.sh` 将当前架构的本地试用安装包生成到 dist 目录。安装包使用临时签名。
+
+## 通过 MCP 调用
+
+把剪见安装到 /Applications 后，支持本地 stdio 的 MCP 客户端可直接启动应用包中的 JianJianMCP，无须打开编辑窗口。Codex CLI 配置命令如下。
+
+```sh
+codex mcp add jianjian -- "/Applications/剪见.app/Contents/MacOS/JianJianMCP"
+```
+
+`video_info` 接受本地视频绝对路径 `source`，返回时长、显示尺寸和音轨数量。`export_clip` 接受 `source`、起止秒数 `start` 和 `end`，以及新文件的绝对路径 `destination`。目标目录需要存在，输出扩展名为 .mp4。已有目标文件会返回错误。

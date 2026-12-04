@@ -1,3 +1,4 @@
+import ClipCore
 import AppKit
 import AVKit
 import SwiftUI

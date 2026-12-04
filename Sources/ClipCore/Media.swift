@@ -1,18 +1,22 @@
 import AVFoundation
 import Foundation
 
-struct ClipRange {
-    var start: Double
-    var end: Double
-    var timeRange: CMTimeRange {
+package struct ClipRange {
+    package init(start: Double, end: Double) {
+        self.start = start
+        self.end = end
+    }
+    package var start: Double
+    package var end: Double
+    package var timeRange: CMTimeRange {
         CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 60000),
                     end: CMTime(seconds: end, preferredTimescale: 60000))
     }
 }
 
-enum MediaError: LocalizedError {
+package enum MediaError: LocalizedError {
     case invalid, unsupported, sameFile, failed
-    var errorDescription: String? {
+    package var errorDescription: String? {
         switch self {
         case .invalid: return "请选择含有可播放画面的视频。"
         case .unsupported: return "此视频无法编码为 MP4。"
@@ -22,7 +26,7 @@ enum MediaError: LocalizedError {
     }
 }
 
-func exportClip(source: URL, range: ClipRange, destination: URL,
+package func exportClip(source: URL, range: ClipRange, destination: URL, replaceExisting: Bool = true,
                 onSession: (AVAssetExportSession) -> Void) async throws {
     guard source.resolvingSymlinksInPath().standardizedFileURL != destination.resolvingSymlinksInPath().standardizedFileURL else { throw MediaError.sameFile }
     let asset = AVURLAsset(url: source)
@@ -41,7 +45,7 @@ func exportClip(source: URL, range: ClipRange, destination: URL,
     await session.export()
     if session.status == .cancelled { throw CancellationError() }
     guard session.status == .completed else { throw session.error ?? MediaError.failed }
-    if fm.fileExists(atPath: destination.path) {
+    if replaceExisting && fm.fileExists(atPath: destination.path) {
         _ = try fm.replaceItemAt(destination, withItemAt: temporary)
     } else {
         try fm.moveItem(at: temporary, to: destination)
