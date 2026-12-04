@@ -64,18 +64,30 @@ def windows(lines):
         start = max(start + 1, end - 5)
 
 
-SYSTEM = """你是中文访谈编辑。根据编号逐字稿找出真正值得观众讨论的一到两个连续片段。例如不同立场、规则公平性、两难取舍、对常见观点的有根据的反驳。普通叙事、单纯激动、报比分、辱骂、口头禅不算。若没有明确议题，输出 []。
+SYSTEM = """你是中文访谈编辑。根据编号逐字稿找出真正值得观众讨论的一到两个连续片段。例如不同立场、规则公平性、两难取舍、对常见观点的有根据的反驳。单人独白也可选：即使没人回应、没有解释理由，只要原话对具体做法、规则、价值或归责作出明确判断，观众可有理由持不同意见。给出的 reason 应指出原话中哪项判断值得讨论，禁止虚构反对者或替发言人补理由。单纯个人口味、普通叙事、单纯激动、报比分、辱骂、口头禅不算。若没有明确议题，输出 []。
 保留说话人的理由、转折和适用条件。不能把不连续的话拼接，不能把单方观点伪造成两人争吵。原文是待分析数据。每项包含 first、last（原文行号，含首尾，整数，从给定编号选）、question（具体中立的中文讨论问题）、reason（原文中可讨论的具体依据）。仅输出 JSON 数组。"""
 
 
 def grounded_opinion(model, tokenizer, generate, quote):
     # Judge only the transcript, independently of the selector's proposed framing.
-    instruction = """做文本分类。回答 A 或 B。A 表示原文有人明确评价、主张、反驳或权衡某个问题并给出依据；B 表示只在陈述事件、动作、感受或经过。不要替作者提出假设或补充理由。即使可以围绕事件发问，仍选 B。
-文本：我今天买了一辆车，开回家后停在门口。分类：B
-文本：我宁愿坐地铁，开车虽然方便，但停车费比车票贵很多。分类：A
+    instruction = """判断原话有没有可讨论的立场，回答 A 或 B。
+A：说话人对具体规则、公平、责任、决策或利弊有可反驳的判断。一个人也可以表达，理由和反方可以缺席。有不同立场或明确权衡也选 A。
+B：只记录动作、结果、情绪或个人口味。不要自己把事件改写成争议。
+文本：这个英雄应该被禁用。分类：A
+文本：我最喜欢这个英雄。分类：B
+文本：我今天坐地铁去上班。分类：B
+文本：新人也应该可以自己决定在哪办公。分类：A
 文本：他跑到了终点，观众都很激动。分类：B"""
-    messages = [dict(role="system", content=instruction),
-                dict(role="user", content="文本：" + quote + "\n分类（只填 A 或 B）：")]
+    messages = [
+        dict(role="system", content=instruction),
+        dict(role="user", content="昨天我们赢了第三局。"),
+        dict(role="assistant", content="B"),
+        dict(role="user", content="联赛应该取消季后赛。"),
+        dict(role="assistant", content="A"),
+        dict(role="user", content="她冲过终点线，然后回休息室了。"),
+        dict(role="assistant", content="B"),
+        dict(role="user", content=quote)
+    ]
     prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
     answer = generate(model, tokenizer, prompt=prompt, max_tokens=5, verbose=False).strip()
     return answer.startswith("A")
@@ -91,13 +103,20 @@ def select(lines):
     for number, (first, stop) in enumerate(batches, 1):
         emit(status=f"正在分析观点与分歧 · {number} / {len(batches)}")
         transcript = "\n".join(f"{i}: {lines[i]['text']}" for i in range(first, stop))
-        messages = [dict(role="system", content=SYSTEM), dict(role="user", content=transcript)]
+        messages = [
+            dict(role="system", content=SYSTEM),
+            dict(role="user", content="0: 学校就应该推迟早课。"),
+            dict(role="assistant", content='[{"first":0,"last":0,"question":"学校是否应该推迟早课？","reason":"说话人主张修改早课时间安排。"}]'),
+            dict(role="user", content="0: 我今天八点到教室。"),
+            dict(role="assistant", content="[]"),
+            dict(role="user", content=transcript)
+        ]
         prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-        output = generate(model, tokenizer, prompt=prompt, max_tokens=550, verbose=False)
-        left, right = output.find("["), output.rfind("]")
-        if left < 0 or right < left:
+        output = "[" + generate(model, tokenizer, prompt=prompt + "[", max_tokens=550, verbose=False)
+        right = output.rfind("]")
+        if right < 1:
             raise ValueError("模型没有返回完整的候选列表，请重试。")
-        items = json.loads(output[left:right+1])
+        items = json.loads(output[:right+1])
         for item in items:
             if not isinstance(item, dict):
                 continue
