@@ -1,6 +1,7 @@
 """Offline Mandarin transcription and discussion-clip selection. Stdout is JSONL."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -93,6 +94,29 @@ B：只记录动作、结果、情绪或个人口味。不要自己把事件改�
     return answer.startswith("A")
 
 
+def value_comparisons(lines, selected):
+    """Recover brief spoken valuations supported by an explicit comparison."""
+    for i, line in enumerate(lines):
+        comparison = re.search(r"比([^，。,！？!?\s]{1,10}?)(更好|更强|划算|值钱|便宜|贵|强|好)", line["text"])
+        if not comparison:
+            continue
+        nearby = [j for j in range(max(0, i - 3), i + 1)
+                  if line["start"] - lines[j]["start"] <= 12
+                  and re.search(r"不亏|没亏|血赚|划算|不值|太贵", lines[j]["text"])]
+        if not nearby:
+            continue
+        a, b = nearby[0], i
+        if b + 1 < len(lines) and lines[b + 1]["start"] - line["end"] < 1:
+            if comparison[1] in lines[b + 1]["text"] or lines[b + 1]["text"].startswith(("因为", "毕竟")):
+                b += 1
+        start, end = lines[a]["start"], lines[b]["end"]
+        if any(min(end, c["end"]) > max(start, c["start"]) for c in selected):
+            continue
+        selected.append(dict(start=start, end=end, question="这次结果到底值不值？",
+                             reason=f"说话人用「{comparison[0]}」作为比较，观众可以讨论这个估值依据。",
+                             quote="".join(s["text"] for s in lines[a:b+1])))
+
+
 def select(lines):
     if not lines:
         return []
@@ -145,7 +169,8 @@ def select(lines):
                 continue
             candidates.append(dict(start=start, end=end, question=question.strip(), reason=reason.strip(),
                                    quote=quote))
-    return candidates
+    value_comparisons(lines, candidates)
+    return sorted(candidates, key=lambda c: c["start"])
 
 
 if __name__ == "__main__":
