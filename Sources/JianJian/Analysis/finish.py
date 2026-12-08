@@ -16,7 +16,7 @@ from setup import terminate_with_children
 from narration import narrate
 
 FF = imageio_ffmpeg.get_ffmpeg_exe()
-INTRO = 2.6
+
 RATE = 48000
 
 
@@ -25,15 +25,7 @@ def ff(args, cwd=None):
                    cwd=cwd, check=True)
 
 
-def hook(item):
-    title = headline(item)
-    lead, separator, payoff = title.partition("，")
-    if separator and payoff and len(lead) <= 15:
-        return title, title if len(title) <= 14 else lead
-    return title, title if len(title) <= 15 else "听听主播是怎么说的"
-
-
-def soundbed(path, length, seed, accent):
+def soundbed(path, length, seed, accent, intro):
     # Plucked chords, a light bass pulse, and two short editorial accents.
     rng = np.random.default_rng(seed)
     beat = 60 / (94 + seed % 16)
@@ -56,7 +48,7 @@ def soundbed(path, length, seed, accent):
         if step % 4 == 0:
             note(step*beat, beat*1.8, chord-12, 0.06, 2.6)
         note(step*beat + beat/2, beat, chord + [12, 15, 19][int(rng.integers(3))], 0.025, 6)
-    for at in [INTRO-0.14, accent]:
+    for at in [intro-0.14, accent]:
         note(at, 0.19, 77, 0.095, 13, 360)
     fade = min(len(bed), int(0.45 * RATE))
     bed[-fade:] *= np.linspace(1, 0, fade)
@@ -74,7 +66,7 @@ def safe(text):
     return re.sub(r"[{}\\\r\n]", "", text).strip()
 
 
-def captions(item, rows, source_name):
+def captions(item, rows, source_name, intro):
     cues = []
     for row in rows:
         text = safe(row["text"])
@@ -98,12 +90,12 @@ def captions(item, rows, source_name):
         cursor = start
         for phrase in phrases:
             finish = cursor + (end-start) * len(phrase)/total
-            cues.append((INTRO+cursor, INTRO+finish, phrase))
+            cues.append((intro+cursor, intro+finish, phrase))
             cursor = finish
     return cues
 
 
-def intro_art(add, title):
+def intro_art(add, title, intro):
     first, separator, second = safe(title).partition("，")
     if separator and first and second:
         lead, focus = first, second
@@ -119,11 +111,11 @@ def intro_art(add, title):
         start = 0.32 if i else 0
         position = rf"\an5\pos(960,{y})\fs{size}\b1\shad0\fad(75,150)"
         motion = r"\fscx96\fscy96\t(0,140,\fscx100\fscy100)"
-        add(start, INTRO, position + motion + r"\1c&H00DCFF&\3c&H00CEFF&\bord14\blur14\alpha&H66&", line)
-        add(start, INTRO, position + motion + r"\1c&H00E6FF&\3c&H000000&\bord10", line, 2)
+        add(start, intro, position + motion + r"\1c&H00DCFF&\3c&H00CEFF&\bord14\blur14\alpha&H66&", line)
+        add(start, intro, position + motion + r"\1c&H00E6FF&\3c&H000000&\bord10", line, 2)
 
 
-def make_overlay(path, title, cues, duration, accent, sticker):
+def make_overlay(path, title, cues, duration, accent, sticker, intro):
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1920
@@ -140,7 +132,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     events = []
     def add(a,b,style,text,layer=1):
         events.append(f"Dialogue: {layer},{timecode(a)},{timecode(b)},Base,,0,0,0,,{{{style}}}{text}")
-    intro_art(add, title)
+    intro_art(add, title, intro)
     emphasis = re.compile("血赚|不亏|划算|值得|反对|不同意|但是|不过|没亏|亏了|赚了")
     callout_shown = False
     for a,b,text in cues:
@@ -182,20 +174,20 @@ def render(job, temp):
     if rows is None:
         emit(status="正在读取原声字幕…")
         rows = [r for r in transcribe(job["source"], job["duration"]) if r["end"] > start and r["start"] < start+span]
-    cues = captions(item, rows, Path(job["source"]).stem)
+    title = safe(job.get("title") or headline(item))
+    emit(status="正在制作开场口播与配乐…")
+    samples, rate = narrate(temp / "voice.wav", title, job.get("speaker"), speed=1.3)
+    # Include the lead-in and a small breath before the original speaker.
+    intro = math.ceil((len(samples) / rate + 0.22) * 30) / 30
+    cues = captions(item, rows, Path(job["source"]).stem, intro)
     if not cues:
         raise ValueError("未识别到可用的对白字幕，请选择有清晰原声的片段。")
-    title, voice = hook(item)
-    emit(status="正在制作开场口播与配乐…")
-    samples, rate = narrate(temp / "voice.wav", voice, job.get("speaker"))
-    spoken = len(samples) / rate
     accent_cue = next((c for c in cues if re.search("不亏|值得|反对|不同意|但是|不过|比.{1,6}好",c[2])),cues[len(cues)//2])
     accent = accent_cue[0]
     sticker = "值吗？" if re.search("值|亏|赚|划算",item["quote"]) else "听听理由"
-    soundbed(temp/"bed.wav", INTRO+span,int.from_bytes(hashlib.sha256(item["quote"].encode()).digest()[:4],"big"),accent)
-    tempo = max(1.0, spoken / (INTRO-0.17))
-    make_overlay(temp/"overlay.ass",title,cues,INTRO+span,accent,sticker)
-    preview_time = min(start+max(0,span-0.12),start+accent-INTRO)
+    soundbed(temp/"bed.wav", intro+span,int.from_bytes(hashlib.sha256(item["quote"].encode()).digest()[:4],"big"),accent,intro)
+    make_overlay(temp/"overlay.ass",title,cues,intro+span,accent,sticker,intro)
+    preview_time = min(start+max(0,span-0.12),start+accent-intro)
     emit(status="正在合成16:9 横屏画面、贴纸和字幕…")
     trim = job.get("trim", {})
     top, bottom = trim.get("top", 0), trim.get("bottom", 0)
@@ -203,12 +195,12 @@ def render(job, temp):
     if top or bottom:
         crop = f"crop=iw:ih-ceil(ih*{top}/2)*2-ceil(ih*{bottom}/2)*2:0:ceil(ih*{top}/2)*2,"
     # Animate the footage before compositing so captions stay fixed and sharp.
-    beat = max(0, accent - INTRO)
-    intro_zoom = f"0.045*(1-cos(PI*t/{INTRO}))/2"
+    beat = max(0, accent - intro)
+    intro_zoom = f"0.045*(1-cos(PI*t/{intro}))/2"
     reaction_zoom = f"0.055*pow(sin(PI*clip((t-{beat:.4f}+0.35)/1.65,0,1)),2)"
     filters = []
     for i in (0,1):
-        timing = f"tpad=stop_mode=clone:stop_duration={INTRO},trim=duration={INTRO},eq=brightness=-0.12:saturation=0.82," if i == 0 else ""
+        timing = f"tpad=stop_mode=clone:stop_duration={intro},trim=duration={intro},eq=brightness=-0.12:saturation=0.82," if i == 0 else ""
         zoom = intro_zoom if i == 0 else reaction_zoom
         filters.append(
             f"[{i}:v]fps=30,{timing}setpts=PTS-STARTPTS,{crop}"
@@ -219,13 +211,13 @@ def render(job, temp):
             f"crop=1920:1080:exact=1,setsar=1,format=yuv420p[v{i}]"
         )
     filters.extend(["[v0][v1]concat=n=2:v=1:a=0,ass=overlay.ass[v]",
-        f"[2:a]aresample=48000,atempo={tempo:.4f},adelay=80,apad,atrim=duration={INTRO},aformat=channel_layouts=stereo[intro]",
+        f"[2:a]aresample=48000,adelay=80,apad,atrim=duration={intro},aformat=channel_layouts=stereo[intro]",
         f"[1:a:0]aresample=48000,apad,atrim=duration={span},aformat=channel_layouts=stereo[body]",
         "[intro][body]concat=n=2:v=0:a=1,asplit[voice][key]",
         "[3:a]aformat=channel_layouts=stereo[music]",
         "[music][key]sidechaincompress=threshold=0.04:ratio=4:attack=20:release=280[duck]",
         "[voice][duck]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.95:latency=1[a]"])
-    ff(["-ss",str(preview_time),"-t",str(min(INTRO,start+span-preview_time)),"-i",job["source"],
+    ff(["-ss",str(preview_time),"-t",str(min(intro,start+span-preview_time)),"-i",job["source"],
         "-ss",str(start),"-t",str(span),"-i",job["source"],"-i","voice.wav","-i","bed.wav",
         "-filter_complex_threads","3","-filter_complex",";".join(filters),"-map","[v]","-map","[a]",
         "-c:v","libx264","-threads","4","-preset","veryfast","-crf","20","-c:a","aac","-b:a","192k",

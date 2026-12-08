@@ -8,6 +8,13 @@ struct Source: Identifiable {
     let url: URL
     let duration: Double
     var thumbnail: NSImage?
+    var speakerName: String?
+    var displayName: String {
+        let name = speakerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !name.isEmpty { return name }
+        let filename = url.deletingPathExtension().lastPathComponent
+        return filename.contains("旭旭宝宝") || filename.contains("宝哥") ? "宝哥" : "主播"
+    }
     var discussionRevision: String?
     var discussion: [DiscussionClip]?
     var waveform: Waveform = .loading

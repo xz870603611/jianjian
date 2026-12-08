@@ -37,6 +37,9 @@ struct DiscussionClip: Codable, Identifiable {
     let firstID = UUID()
     let start: Double
     let end: Double
+    func title(for name: String) -> String {
+        question.replacingOccurrences(of: "主播", with: name)
+    }
     let question: String
     let reason: String
     let quote: String
@@ -172,6 +175,7 @@ extension Editor {
                     let source: String
                     let duration: Double
                     let item: DiscussionClip
+                    let title: String
                     let speaker: String
                     let trim: PromoTrim
                 }
@@ -194,7 +198,8 @@ extension Editor {
                     selection = item.joined()
                 }
                 let request = Job(source: source.path, duration: source == clip.url ? clip.duration : selection.end,
-                                  item: selection, speaker: speaker, trim: trim)
+                                  item: selection, title: selection.title(for: clip.displayName),
+                                  speaker: speaker, trim: trim)
                 try JSONEncoder().encode(request).write(to: job)
                 _ = try await runAnalysisProcess(runtime.appendingPathComponent("venv/bin/python").path,
                                                  arguments: [try script("finish").path, job.path])
@@ -249,6 +254,17 @@ struct DiscussionPanel: View {
                     Text("本次未找到有明确分歧的片段。").foregroundStyle(.secondary)
                 }
                 if !items.isEmpty {
+                    HStack {
+                        Text("说话人")
+                        TextField(editor.clip?.displayName ?? "主播", text: Binding(
+                            get: { editor.clip?.speakerName ?? "" },
+                            set: { value in
+                                if let index = editor.index {
+                                    editor.sources[index].speakerName = String(value.prefix(12))
+                                }
+                            }
+                        ))
+                    }
                     Picker("开场口播", selection: $speaker) {
                         Text("小贝").tag("zf_xiaobei")
                         Text("晓晓").tag("zf_xiaoxiao")
@@ -258,7 +274,7 @@ struct DiscussionPanel: View {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(items) { item in
                             VStack(alignment: .leading, spacing: 5) {
-                                Text(item.question).font(.headline)
+                                Text(item.title(for: editor.clip?.displayName ?? "主播")).font(.headline)
                                 if item.ranges.count > 1 {
                                     let total = item.ranges.reduce(0.0) { $0 + ($1.end - $1.start) }
                                     Text("\(item.ranges.count) 段 · 合计 " + stamp(total)).foregroundStyle(.mint)

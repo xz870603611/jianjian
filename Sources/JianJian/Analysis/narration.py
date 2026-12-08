@@ -27,7 +27,7 @@ def prepare(speaker):
             fetch(("voice", "onnx-community/Kokoro-82M-v1.0-ONNX", REVISION, name))
 
 
-def narrate(path, text, speaker):
+def narrate(path, text, speaker, speed=1.0):
     if speaker not in SPEAKERS:
         speaker = SPEAKERS[0]
     prepare(speaker)
@@ -42,7 +42,7 @@ def narrate(path, text, speaker):
     styles = np.fromfile(VOICE / f"voices/{speaker}.bin", dtype=np.float32).reshape(-1, 256)
     session = ort.InferenceSession(str(VOICE / "onnx/model_quantized.onnx"), providers=["CPUExecutionProvider"])
     inputs = {"input_ids": np.array([[0, *tokens, 0]], dtype=np.int64),
-              "style": styles[[len(tokens)]], "speed": np.array([1.0], dtype=np.float32)}
+              "style": styles[[len(tokens)]], "speed": np.array([speed], dtype=np.float32)}
     samples = session.run(None, inputs)[0].reshape(-1)
     active = np.flatnonzero(np.abs(samples) > 0.008)
     if not len(active):
