@@ -273,7 +273,7 @@ struct DiscussionPanel: View {
             }
             if editor.analysisURL != editor.current, let items = editor.clip?.discussion {
                 if items.isEmpty {
-                    Text("本次未找到有明确分歧的片段。").foregroundStyle(.secondary)
+                    Text("本次未找到可讨论的个人观点或分歧。").foregroundStyle(.secondary)
                 }
                 if !items.isEmpty {
                     Picker("开场口播", selection: $speaker) {

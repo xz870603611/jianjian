@@ -320,6 +320,59 @@ def group_topics(candidates):
     return groups
 
 
+def personal_opinions(lines, selected):
+    """Recover a supported judgment even if the speaker never gets an answer."""
+    valuation = re.compile(r"够便宜|太便宜|太贵|太貴|不值|不划算|划不来|掉价|贬值|高估|低估")
+    stance = re.compile(r"我(?:个人)?(?:觉得|认为|看來|看来|感觉|建议|主张|反对|不赞成|不认同|不同意)")
+    judgment = re.compile(r"应该|不该|必须|没必要|不合理|不公平|不靠谱|不适合|更适合|不如|更重要|最重要|才是|根本不值|我反对|我不赞成|我不认同|我不同意|我主张")
+    links = re.compile(r"^(?:因为|毕竟|所以|可是|但是|不过|其实|除非|如果|前提|也就是说|再出|这再|哪怕|要是|反而|比如|举个例子)")
+    price = re.compile(r"(?:能[卖买]|加起来|加起來|只能卖|值|卖到|售价).{0,4}?(\d+多?|[一二三四五六七八九十百千万两]+多?)")
+    for i, row in enumerate(lines):
+        if any(c["start"] <= row["start"] < c["end"] for c in selected):
+            continue
+        text = row["text"].strip()
+        is_value = valuation.search(text)
+        if not is_value and not stance.search(text):
+            continue
+        end = i
+        for j in range(i+1, min(i+12, len(lines))):
+            following = lines[j]
+            if following["start"] - lines[j-1]["end"] > 1.6 or following["end"] - row["start"] > 32:
+                break
+            phrase = following["text"].lstrip(" ，。！？,.")
+            if not (links.search(phrase) or price.search(phrase) or (j == i+1 and judgment.search(phrase))):
+                break
+            end = j
+        quote = "".join(r["text"] for r in lines[i:end+1])
+        prices = price.findall(quote)
+        if is_value and len(prices) >= 2 and len(set(prices)) == 1 and "加起来" in quote:
+            amounts = re.findall(r"([一二三四五六七八九十两0-9]+[条件个套把张只组])(?:也是|加起来|能卖)", quote)
+            if len(amounts) >= 2 and amounts[0] != amounts[-1]:
+                title = f"{amounts[0]}能卖{prices[0]}，{amounts[-1]}加起来还是{prices[-1]}？"
+            else:
+                title = "数量多了，怎么总价还一样？"
+            reason = "主播认为数量增加后总价仍然相近，这个估价是否合理值得讨论。"
+        elif (is_value and (prices or re.search(r"因为|所以|毕竟|相比|再出", quote))) or (stance.search(text) and (is_value or judgment.search(quote))):
+            if len(quote) < 7 or re.search(r"我(?:不|没)觉得|我没说|我没有说", quote):
+                continue
+            point = re.sub(r"^我(?:个人)?(?:觉得|认为|感觉)", "", text).strip(" ，。！？,.")
+            if len(point) < 5:
+                point = quote.strip(" ，。！？,.")
+            title = point if len(point) <= 28 else point[:25] + "…"
+            reason = "个人观点：" + quote[:55] + ("…" if len(quote) > 55 else "")
+        else:
+            continue
+        if any(min(lines[end]["end"], c["end"]) > max(row["start"], c["start"]) for c in selected):
+            continue
+        selected.append(dict(start=row["start"], end=lines[end]["end"], question=title, reason=reason, quote=quote))
+
+
+def grounded_title(title, quote):
+    # Reject unrelated model completions before they can occupy a time range.
+    terms = re.findall(r"[一-龥]+|[0-9]+", title.replace("主播", ""))
+    return any(term[j:j+2] in quote for term in terms for j in range(len(term)-1))
+
+
 def select(lines):
     if not lines:
         return []
@@ -328,17 +381,21 @@ def select(lines):
     for row in lines:
         row["text"] = re.sub(r"(?:孟范|孟化)老王", "梦幻老王", row["text"])
         row["text"] = re.sub(r"(?:孟范|梦幻)(?:白小生|百小生|白晓生)", "梦幻百晓生", row["text"])
+    # Keep homophone fixes scoped to the equipment appraisal context.
+    if any("腰带" in r["text"] for r in lines) and any("愤怒" in r["text"] for r in lines):
+        for index, row in enumerate(lines):
+            row["text"] = re.sub(r"(笨鹿|分度|分头|分路)放下", "愤怒放下", row["text"])
+            row["text"] = re.sub(r"双[兰栏蓝]子", "双蓝字", row["text"])
+            if "愤怒放下" in "".join(r["text"] for r in lines[max(0, index-5):index]):
+                row["text"] = re.sub(r"(条也是|条加起来)能买(?=\d+多)", r"\1能卖", row["text"])
     candidates = credibility_clips(lines)
+    personal_opinions(lines, candidates)
     batches = list(windows(lines))
     for number, (first, stop) in enumerate(batches, 1):
         emit(status=f"正在分析观点与分歧 · {number} / {len(batches)}")
         transcript = "\n".join(f"{i}: {lines[i]['text']}" for i in range(first, stop))
         messages = [
             dict(role="system", content=SYSTEM),
-            dict(role="user", content="0: 学校就应该推迟早课。"),
-            dict(role="assistant", content='[{"first":0,"last":0,"question":"早课到底几点上，发言人主张再晚一点","reason":"说话人主张修改早课时间安排。"}]'),
-            dict(role="user", content="0: 我今天八点到教室。"),
-            dict(role="assistant", content="[]"),
             dict(role="user", content=transcript)
         ]
         prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
@@ -371,7 +428,7 @@ def select(lines):
             if any(min(end, c["end"]) > max(start, c["start"]) for c in candidates):
                 continue
             quote = "".join(s["text"] for s in lines[a:b+1])
-            if not grounded_opinion(model, tokenizer, generate, quote):
+            if not grounded_title(question, quote) or not grounded_opinion(model, tokenizer, generate, quote):
                 continue
             candidates.append(dict(start=start, end=end, question=question.strip(), reason=reason.strip(),
                                    quote=quote))
