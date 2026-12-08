@@ -9,6 +9,14 @@ struct DiscussionClip: Codable, Identifiable {
     struct Caption: Codable { let start: Double; let end: Double; let text: String }
     struct Part: Codable { let start: Double; let end: Double }
     let parts: [Part]?
+    var shortParts: [Part]? = nil
+    var forRender: DiscussionClip {
+        guard let shortParts, !shortParts.isEmpty, let first = shortParts.first, let last = shortParts.last,
+              let captions else { return self }
+        let rows = captions.filter { row in shortParts.contains { row.start >= $0.start && row.start < $0.end } }
+        return DiscussionClip(parts: shortParts, captions: rows, start: first.start, end: last.end,
+                              question: question, reason: reason, quote: rows.map(\.text).joined(separator: " "))
+    }
     var ranges: [ClipRange] {
         (parts ?? [Part(start: start, end: end)]).map { ClipRange(start: $0.start, end: $0.end) }
     }
@@ -33,7 +41,7 @@ struct DiscussionClip: Codable, Identifiable {
     let reason: String
     let quote: String
     var id: UUID { firstID }
-    enum CodingKeys: String, CodingKey { case start, end, question, reason, quote, captions, parts }
+    enum CodingKeys: String, CodingKey { case start, end, question, reason, quote, captions, parts, shortParts }
 }
 
 private struct AnalysisEvent: Decodable {
@@ -267,7 +275,7 @@ struct DiscussionPanel: View {
                                         .help("导出卡片标出的时间范围")
                                 }
                                 Button {
-                                    editor.finishDiscussion(item, speaker: speaker)
+                                    editor.finishDiscussion(item.forRender, speaker: speaker)
                                 } label: {
                                     Label("生成成片（16:9）…", systemImage: "wand.and.stars")
                                 }.buttonStyle(.borderedProminent).disabled(editor.analysisURL != nil)
