@@ -7,6 +7,24 @@ import UniformTypeIdentifiers
 
 struct DiscussionClip: Codable, Identifiable {
     struct Caption: Codable { let start: Double; let end: Double; let text: String }
+    struct Part: Codable { let start: Double; let end: Double }
+    let parts: [Part]?
+    var ranges: [ClipRange] {
+        (parts ?? [Part(start: start, end: end)]).map { ClipRange(start: $0.start, end: $0.end) }
+    }
+    func joined() -> DiscussionClip {
+        var offset = 0.0
+        var rows: [Caption] = []
+        for range in ranges {
+            for row in captions ?? [] where row.end > range.start && row.start < range.end {
+                rows.append(Caption(start: offset + (max(row.start, range.start) - range.start),
+                                    end: offset + (min(row.end, range.end) - range.start), text: row.text))
+            }
+            offset += range.end - range.start
+        }
+        return DiscussionClip(parts: nil, captions: captions == nil ? nil : rows, start: 0, end: offset,
+                              question: question, reason: reason, quote: quote)
+    }
     let captions: [Caption]?
     let firstID = UUID()
     let start: Double
@@ -15,7 +33,7 @@ struct DiscussionClip: Codable, Identifiable {
     let reason: String
     let quote: String
     var id: UUID { firstID }
-    enum CodingKeys: String, CodingKey { case start, end, question, reason, quote, captions }
+    enum CodingKeys: String, CodingKey { case start, end, question, reason, quote, captions, parts }
 }
 
 private struct AnalysisEvent: Decodable {
@@ -152,8 +170,23 @@ extension Editor {
                 try files.createDirectory(at: stage, withIntermediateDirectories: false)
                 let job = stage.appendingPathComponent("job.json")
                 analysisStatus = "正在识别边缘推广文字…"
-                let trim = try await PromoTrim.detect(url: clip.url, start: item.start, end: item.end)
-                let request = Job(source: clip.url.path, duration: clip.duration, item: item, speaker: speaker, trim: trim)
+                var trim = PromoTrim()
+                for range in item.ranges {
+                    let detected = try await PromoTrim.detect(url: clip.url, start: range.start, end: range.end)
+                    trim.top = max(trim.top, detected.top)
+                    trim.bottom = max(trim.bottom, detected.bottom)
+                }
+                var source = clip.url
+                var selection = item
+                if item.ranges.count > 1 {
+                    analysisStatus = "正在拼接同一话题的片段…"
+                    source = stage.appendingPathComponent("joined.mp4")
+                    try await exportClip(source: clip.url, ranges: item.ranges, destination: source) { _ in }
+                    try Task.checkCancellation()
+                    selection = item.joined()
+                }
+                let request = Job(source: source.path, duration: source == clip.url ? clip.duration : selection.end,
+                                  item: selection, speaker: speaker, trim: trim)
                 try JSONEncoder().encode(request).write(to: job)
                 _ = try await runAnalysisProcess(runtime.appendingPathComponent("venv/bin/python").path,
                                                  arguments: [try script("finish").path, job.path])
@@ -176,11 +209,11 @@ extension Editor {
         if let process = analysisProcess, process.isRunning { process.terminate() }
     }
     func chooseDiscussion(_ item: DiscussionClip) {
-        guard let i = index else { return }
-        sources[i].range = ClipRange(start: item.start, end: item.end)
+        guard let i = index, let first = item.ranges.first else { return }
+        sources[i].range = first
         result = nil
         seek(item.start)
-        toggle()
+        toggle(remaining: item.ranges.dropFirst())
     }
 }
 
@@ -218,11 +251,18 @@ struct DiscussionPanel: View {
                         ForEach(items) { item in
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(item.question).font(.headline)
-                                Text(stamp(item.start) + " – " + stamp(item.end)).font(.caption.monospacedDigit())
+                                if item.ranges.count > 1 {
+                                    let total = item.ranges.reduce(0.0) { $0 + ($1.end - $1.start) }
+                                    Text("\(item.ranges.count) 段 · 合计 " + stamp(total)).foregroundStyle(.mint)
+                                }
+                                ForEach(item.ranges.indices, id: \.self) { i in
+                                    let range = item.ranges[i]
+                                    Text(stamp(range.start) + " – " + stamp(range.end)).font(.caption.monospacedDigit())
+                                }
                                 Text(item.reason).font(.caption)
                                 Text("原话 · " + item.quote).font(.caption).foregroundStyle(.secondary).lineLimit(4)
                                 HStack {
-                                    Button("选中并试听") { editor.chooseDiscussion(item) }
+                                    Button(item.ranges.count > 1 ? "连续试听" : "选中并试听") { editor.chooseDiscussion(item) }
                                     Button("导出 MP4…") { editor.save(discussion: item) }
                                         .help("导出卡片标出的时间范围")
                                 }

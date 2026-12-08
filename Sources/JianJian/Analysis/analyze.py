@@ -149,6 +149,42 @@ def credibility_clips(lines):
     return clips
 
 
+def group_topics(candidates):
+    """Keep source ranges separate even when one discussion resumes later."""
+    groups = []
+    for clip in sorted(candidates, key=lambda c: c["start"]):
+        quote = clip["quote"]
+        # Short host names often survive ASR even when the channel prefix varies.
+        names = set(re.findall(r"老[王李张陈刘赵孙周吴马杨]|[一-龥]{2}百晓生", quote))
+        credibility = "直播间" in quote and re.search(r"报的?价|估价|说实话|可信|靠谱", quote)
+        match = None
+        for group in reversed(groups):
+            if clip["start"] - group["end"] > 180:
+                continue
+            same_question = (clip["question"] == group["question"]
+                             and clip["question"] != "这次结果到底值不值？"
+                             and clip["reason"] == group["reason"])
+            shared_host = credibility and group["hosts"].intersection(names)
+            if shared_host or same_question:
+                match = group
+                if shared_host:
+                    group["question"] = "不同直播间的说法一致吗？"
+                break
+        part = dict(start=clip["start"], end=clip["end"])
+        if match is None:
+            groups.append(dict(clip, parts=[part], hosts=names if credibility else set()))
+            continue
+        match["parts"].append(part)
+        match["end"] = clip["end"]
+        match["quote"] += " … " + quote
+        match["captions"].extend(clip["captions"])
+        if clip["reason"] not in match["reason"]:
+            match["reason"] += clip["reason"]
+    for group in groups:
+        del group["hosts"]
+    return groups
+
+
 def select(lines):
     if not lines:
         return []
@@ -206,7 +242,7 @@ def select(lines):
     value_comparisons(lines, candidates)
     for candidate in candidates:
         candidate["captions"] = [r for r in lines if r["end"] > candidate["start"] and r["start"] < candidate["end"]]
-    return sorted(candidates, key=lambda c: c["start"])
+    return group_topics(candidates)
 
 
 if __name__ == "__main__":

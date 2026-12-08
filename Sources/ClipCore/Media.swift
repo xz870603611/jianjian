@@ -28,18 +28,39 @@ package enum MediaError: LocalizedError {
 
 package func exportClip(source: URL, range: ClipRange, destination: URL, replaceExisting: Bool = true,
                 onSession: (AVAssetExportSession) -> Void) async throws {
+    try await exportClip(source: source, ranges: [range], destination: destination,
+                         replaceExisting: replaceExisting, onSession: onSession)
+}
+
+package func exportClip(source: URL, ranges: [ClipRange], destination: URL, replaceExisting: Bool = true,
+                        onSession: (AVAssetExportSession) -> Void) async throws {
     guard source.resolvingSymlinksInPath().standardizedFileURL != destination.resolvingSymlinksInPath().standardizedFileURL else { throw MediaError.sameFile }
     let asset = AVURLAsset(url: source)
     let duration = try await asset.load(.duration).seconds
-    guard range.start >= 0, range.end <= duration, range.end > range.start else { throw MediaError.invalid }
-    guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality),
+    guard let first = ranges.first, ranges.allSatisfy({ $0.start >= 0 && $0.end <= duration && $0.end > $0.start })
+    else { throw MediaError.invalid }
+    let output: AVAsset
+    if ranges.count > 1 {
+        let composition = AVMutableComposition()
+        for range in ranges {
+            try await composition.insertTimeRange(range.timeRange, of: asset, at: composition.duration)
+        }
+        if let video = try await asset.loadTracks(withMediaType: .video).first {
+            let transform = try await video.load(.preferredTransform)
+            composition.tracks(withMediaType: .video).first?.preferredTransform = transform
+        }
+        output = composition
+    } else {
+        output = asset
+    }
+    guard let session = AVAssetExportSession(asset: output, presetName: AVAssetExportPresetHighestQuality),
           session.supportedFileTypes.contains(.mp4) else { throw MediaError.unsupported }
     let fm = FileManager.default
     let temporary = destination.deletingLastPathComponent().appendingPathComponent(".jianjian-" + UUID().uuidString + ".mp4")
     defer { try? fm.removeItem(at: temporary) }
     session.outputURL = temporary
     session.outputFileType = .mp4
-    session.timeRange = range.timeRange
+    if ranges.count == 1 { session.timeRange = first.timeRange }
     session.shouldOptimizeForNetworkUse = true
     onSession(session)
     await session.export()

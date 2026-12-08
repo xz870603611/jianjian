@@ -117,14 +117,22 @@ func stamp(_ seconds: Double) -> String {
         position = min(max(0, value), clip?.duration ?? 0)
         player.seek(to: CMTime(seconds: position, preferredTimescale: 60000), toleranceBefore: .zero, toleranceAfter: .zero)
     }
-    func toggle() {
+    func toggle(remaining: ArraySlice<ClipRange> = []) {
         guard let clip else { return }
         if playing { pause(); return }
         if position < clip.range.start || position >= clip.range.end - 0.015 { seek(clip.range.start) }
         if let boundary { player.removeTimeObserver(boundary); self.boundary = nil }
         let end = clip.range.timeRange.end
         boundary = player.addBoundaryTimeObserver(forTimes: [NSValue(time: end)], queue: .main) { [weak self] in
-            Task { @MainActor [weak self] in self?.pause() }
+            Task { @MainActor [weak self] in
+                guard let self, self.playing, self.current == clip.url, let i = self.index else { return }
+                self.pause()
+                if let next = remaining.first {
+                    self.sources[i].range = next
+                    self.seek(next.start)
+                    self.toggle(remaining: remaining.dropFirst())
+                }
+            }
         }
         player.play()
         playing = true
@@ -140,7 +148,7 @@ func stamp(_ seconds: Double) -> String {
     }
     func save(discussion: DiscussionClip? = nil) {
         guard let clip, !exporting else { return }
-        let range = discussion.map { ClipRange(start: $0.start, end: $0.end) } ?? clip.range
+        let ranges = discussion?.ranges ?? [clip.range]
         let suffix = discussion.map { "-讨论片段-" + stamp($0.start).replacingOccurrences(of: ":", with: "-") } ?? "-片段"
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.mpeg4Movie]
@@ -159,7 +167,7 @@ func stamp(_ seconds: Double) -> String {
             }
             defer { monitor.cancel(); session = nil; exporting = false }
             do {
-                try await exportClip(source: clip.url, range: range, destination: url) { self.session = $0 }
+                try await exportClip(source: clip.url, ranges: ranges, destination: url) { self.session = $0 }
                 result = url
             } catch is CancellationError {} catch { self.error = error.localizedDescription }
         }
