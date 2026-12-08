@@ -23,7 +23,7 @@ struct DiscussionClip: Codable, Identifiable {
     var forRender: DiscussionClip {
         guard let shortParts, !shortParts.isEmpty, let first = shortParts.first, let last = shortParts.last,
               let captions else { return self }
-        let rows = captions.filter { row in shortParts.contains { row.start >= $0.start && row.start < $0.end } }
+        let rows = captions.filter { row in shortParts.contains { row.end > $0.start && row.start < $0.end } }
         return DiscussionClip(parts: shortParts, captions: rows, start: first.start, end: last.end,
                               editedTitle: editedTitle, question: question, reason: reason, quote: rows.map(\.text).joined(separator: " "))
     }
@@ -79,14 +79,14 @@ private struct AnalysisFailure: LocalizedError {
 }
 
 extension Editor {
-    private var runtime: URL {
+    fileprivate var runtime: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/JianJian/analysis-v1")
     }
     var modelsReady: Bool {
         FileManager.default.fileExists(atPath: runtime.appendingPathComponent("ready").path)
     }
-    private func script(_ name: String) throws -> URL {
+    fileprivate func script(_ name: String) throws -> URL {
         if let url = Bundle.main.url(forResource: name, withExtension: "py", subdirectory: "Analysis") {
             return url
         }
@@ -246,16 +246,37 @@ extension Editor {
                     let appearance: TextAppearance
                     let trim: PromoTrim
                     let draft: Bool
+                    let planned = true
                 }
                 try files.createDirectory(at: stage, withIntermediateDirectories: false)
                 let job = stage.appendingPathComponent("job.json")
+                struct PlanningRequest: Encodable {
+                    let item: DiscussionClip
+                    let title: String
+                    let speaker: String
+                    let planEdit = true
+                }
+                struct Plan: Decodable {
+                    let parts: [DiscussionClip.Part]
+                    let duration: Double
+                }
+                analysisStatus = "正在测量口播时长，整理事件…"
+                let planning = PlanningRequest(item: item, title: item.title(for: clip.displayName), speaker: speaker)
+                try JSONEncoder().encode(planning).write(to: job)
+                _ = try await runAnalysisProcess(runtime.appendingPathComponent("venv/bin/python").path,
+                                                 arguments: [try script("finish").path, job.path])
+                try Task.checkCancellation()
+                let plan = try JSONDecoder().decode(Plan.self, from: Data(contentsOf: stage.appendingPathComponent("plan.json")))
+                var planned = item
+                planned.shortParts = plan.parts
+                let item = planned.forRender
                 guard let executable = Bundle.main.executableURL else {
                     throw AnalysisFailure(message: "无法启动文字识别组件。")
                 }
                 var trim = PromoTrim()
                 for (index, range) in item.ranges.enumerated() {
                     try Task.checkCancellation()
-                    analysisStatus = "正在识别边缘推广文字 · \(index + 1)/\(item.ranges.count)"
+                    analysisStatus = "预计 \(String(format: "%.1f", plan.duration)) 秒 · 边缘识别 \(index + 1)/\(item.ranges.count)"
                     let output = stage.appendingPathComponent("trim-\(index).json")
                     _ = try await runAnalysisProcess(executable.path, arguments: [
                         "--detect-promo", clip.url.path, String(range.start), String(range.end), output.path
@@ -433,7 +454,7 @@ struct DiscussionPanel: View, TextStyleControls {
         let appearance = TextAppearance(titleColor: titleColor, subtitleColor: subtitleColor,
                                         titleStyle: titleStyle, subtitleStyle: subtitleStyle,
                                         titleLayout: editor.titleLayout, subtitleLayout: editor.subtitleLayout)
-        editor.finishDiscussion(item.forRender, speaker: speaker, music: selectedMusic,
+        editor.finishDiscussion(item, speaker: speaker, music: selectedMusic,
                                 isolateVocals: isolateVocals, appearance: appearance, preview: preview, draft: draft)
     }
 
@@ -485,11 +506,8 @@ struct DiscussionPanel: View, TextStyleControls {
                                 Spacer()
                                 ColorPicker("字幕色", selection: colorBinding($subtitleColor), supportsOpacity: false)
                             }
-                            Text("成品旁会保存横版和手机竖版封面").font(.caption).foregroundStyle(.secondary)
-                            Picker("开场口播", selection: $speaker) {
-                                Text("小贝").tag("zf_xiaobei")
-                                Text("晓晓").tag("zf_xiaoxiao")
-                            }.pickerStyle(.menu)
+                            Text("含口播优先 16 秒内，保留必要的前因后果。导出时另存横竖封面。").font(.caption).foregroundStyle(.secondary)
+                            TitleAudition(editor: editor, speaker: $speaker)
                             Toggle("分离原片背景音乐", isOn: $isolateVocals)
                             HStack {
                                 Button("配乐…") {
@@ -657,5 +675,128 @@ struct FinishedPreviewView: View {
         .onAppear { preview.player.play() }
         .onChange(of: tab) { if $0 != "video" { preview.player.pause() } }
         .onDisappear { preview.player.pause() }
+    }
+}
+
+private struct TitleAudition: View {
+    @ObservedObject var editor: Editor
+    @Binding var speaker: String
+    @State private var requestID: UUID?
+    @State private var player: AVAudioPlayer?
+    @State private var cached: Data?
+    @State private var duration: Double?
+
+    private var title: String {
+        editor.previewItem?.title(for: editor.clip?.displayName ?? "主播") ?? ""
+    }
+
+    private var buttonTitle: String {
+        if requestID == nil { return "试听标题" }
+        return player == nil ? "取消生成" : "停止试听"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Picker("开场口播", selection: $speaker) {
+                    Text("小贝").tag("zf_xiaobei")
+                    Text("晓晓").tag("zf_xiaoxiao")
+                }.pickerStyle(.menu)
+                Button(buttonTitle) {
+                    if requestID != nil {
+                        stop()
+                    } else {
+                        editor.pause()
+                        requestID = UUID()
+                    }
+                }.disabled(title.isEmpty)
+            }
+            if requestID != nil && player == nil {
+                ProgressView("正在生成口播…").controlSize(.small)
+            } else if !title.isEmpty {
+                HStack {
+                    Text(title).lineLimit(2)
+                    if let duration { Text(String(format: "%.1f 秒", duration)).fixedSize() }
+                }.font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .task(id: requestID) {
+            guard let id = requestID else { return }
+            await audition(id)
+        }
+        .onChange(of: title) { _ in reset() }
+        .onChange(of: speaker) { _ in reset() }
+        .onChange(of: editor.previewItem?.id) { _ in reset() }
+        .onChange(of: editor.playing) { if $0 { stop() } }
+        .onDisappear { stop() }
+    }
+
+    private func stop() {
+        player?.stop()
+        player = nil
+        requestID = nil
+    }
+
+    private func reset() {
+        stop()
+        cached = nil
+        duration = nil
+    }
+
+    @MainActor private func audition(_ id: UUID) async {
+        defer { if requestID == id { stop() } }
+        do {
+            if cached == nil {
+                let data = try await synthesize()
+                try Task.checkCancellation()
+                guard requestID == id else { return }
+                cached = data
+            }
+            guard let cached, requestID == id else { return }
+            let audio = try AVAudioPlayer(data: cached)
+            guard audio.play() else { throw AnalysisFailure(message: "无法播放口播，请检查音频输出。") }
+            player = audio
+            duration = audio.duration
+            while audio.isPlaying {
+                try await Task.sleep(nanoseconds: 80000000)
+            }
+        } catch {
+            if !Task.isCancelled && requestID == id { editor.error = error.localizedDescription }
+        }
+    }
+
+    @MainActor private func synthesize() async throws -> Data {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let job = folder.appendingPathComponent("voice.json")
+        let input: [String: Any] = ["previewVoice": true, "speaker": speaker, "title": title]
+        try JSONSerialization.data(withJSONObject: input).write(to: job)
+        let process = Process()
+        process.executableURL = editor.runtime.appendingPathComponent("venv/bin/python")
+        process.arguments = [try editor.script("finish").path, job.path]
+        process.environment = ProcessInfo.processInfo.environment.merging(["PYTHONDONTWRITEBYTECODE": "1"]) { _, new in new }
+        let log = folder.appendingPathComponent("output.log")
+        try Data().write(to: log)
+        let output = try FileHandle(forWritingTo: log)
+        defer { try? output.close() }
+        process.standardOutput = output
+        process.standardError = output
+        try Task.checkCancellation()
+        try process.run()
+        await withTaskCancellationHandler {
+            await Task.detached { process.waitUntilExit() }.value
+        } onCancel: {
+            if process.isRunning { process.terminate() }
+        }
+        try Task.checkCancellation()
+        guard process.terminationStatus == 0 else {
+            let messages = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
+            let reason = messages.reversed().compactMap {
+                try? JSONDecoder().decode(AnalysisEvent.self, from: Data($0.utf8)).error
+            }.first
+            throw AnalysisFailure(message: reason ?? "生成口播失败，请重试。")
+        }
+        return try Data(contentsOf: folder.appendingPathComponent("voice.wav"))
     }
 }

@@ -10,7 +10,7 @@ import wave
 import imageio_ffmpeg
 import numpy as np
 
-from analyze import emit, headline, transcribe
+from analyze import emit, headline, transcribe, short_parts
 from setup import terminate_with_children
 from narration import narrate
 from vocals import separate
@@ -384,6 +384,32 @@ def cover_frame(source, start, span, beat, crop):
     return start + min(times[best], max(0, span - 0.1)), center
 
 
+def narration_length(job, temp):
+    voice = temp / "voice.wav"
+    if job.get("planned") and voice.exists():
+        with wave.open(str(voice), "rb") as audio:
+            duration = audio.getnframes() / audio.getframerate()
+    else:
+        samples, rate = narrate(voice, safe(job["title"]), job.get("speaker"), speed=1.3)
+        duration = len(samples) / rate
+    return math.ceil((duration + 0.22) * 30) / 30
+
+
+def plan_edit(job, temp):
+    intro = narration_length(job, temp)
+    item = job["item"]
+    parts = item.get("parts") or [dict(start=item["start"], end=item["end"])]
+    if item.get("captions") and item.get("category") != "手动高光":
+        if item.get("category") == "观点交锋" and item.get("shortParts"):
+            parts = item["shortParts"]
+        rows = [dict(row, start=max(row["start"], part["start"]), end=min(row["end"], part["end"]))
+                for part in parts for row in item["captions"]
+                if row["end"] > part["start"] and row["start"] < part["end"]]
+        parts = short_parts(dict(item, parts=parts, captions=rows, question=job["title"]), intro)
+    total = intro + sum(p["end"] - p["start"] for p in parts)
+    (temp / "plan.json").write_text(json.dumps(dict(parts=parts, duration=total)))
+
+
 def render(job, temp):
     item = job["item"]
     start, span = item["start"], item["end"] - item["start"]
@@ -395,9 +421,7 @@ def render(job, temp):
         rows = [r for r in transcribe(job["source"], job["duration"]) if r["end"] > start and r["start"] < start+span]
     title = safe(job.get("title") or headline(item))
     emit(status="正在制作开场口播与配乐…")
-    samples, rate = narrate(temp / "voice.wav", title, job.get("speaker"), speed=1.3)
-    # Include the lead-in and a small breath before the original speaker.
-    intro = math.ceil((len(samples) / rate + 0.22) * 30) / 30
+    intro = narration_length(dict(job, title=title), temp)
     cues = captions(item, rows, Path(job["source"]).stem, intro)
     if not cues:
         raise ValueError("未识别到可用的对白字幕，请选择有清晰原声的片段。")
@@ -487,7 +511,11 @@ if __name__ == "__main__":
     try:
         job_file = Path(sys.argv[1]).resolve()
         request = json.loads(job_file.read_text())
-        if "timeline" in request:
+        if request.get("previewVoice"):
+            narration_length(request, job_file.parent)
+        elif request.get("planEdit"):
+            plan_edit(request, job_file.parent)
+        elif "timeline" in request:
             from draft import export_tracks
             export_tracks(request, job_file.parent, ff, make_overlay, timecode)
         else:

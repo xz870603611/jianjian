@@ -218,11 +218,14 @@ def speech_units(seg, offset, duration):
     return units
 
 
-def short_parts(group):
+def short_parts(group, intro=None):
     """Rank the whole event before budgeting time. Preserve the order of speech."""
     rows = group["captions"]
     title = group["question"]
-    budget = max(14, 20 - max(2.6, len(title) / 5.2))
+    # The initial analysis estimates narration. Export supplies its measured duration.
+    if intro is None:
+        intro = max(2.6, len(title) / 5.2)
+    budget = max(0, 15.9 - intro)
     anchors = set()
     scores = {}
     sections = []
@@ -245,6 +248,10 @@ def short_parts(group):
                 score += 3
             if re.search(r"但是|其实|除非|前提|因为|所以|不过|澄清|误会|开玩笑|节目效果|造[谣謠]|不是这个意思|不太?一样|说实话|不同意|反对|挺准|最准|不亏|不值|划算", text):
                 anchors.add(i)
+            if re.search(r"成交|比我想|有人说|更值钱|算成|[一两二三123]条.{0,8}\d+|真来了|真的假的|更重要|我认为|我觉得|我建议", text):
+                anchors.add(i)
+            if re.search(r"其实|解释|首先|其次|理由|因为|毕竟|比如|凭什么|为什么|结果|到底|反而|居然|没想到", text):
+                score += 5
             scores[i] = score
         if indices:
             sections.append(indices)
@@ -255,32 +262,61 @@ def short_parts(group):
     anchors.add(sections[0][0])
     if len(scores) <= 3:
         anchors.update(scores)
+    # Keep the first supporting explanation and any later correction together.
+    for section in sections:
+        for offset, index in enumerate(section):
+            text = rows[index]["text"]
+            if re.search(r"原因|理由|因为|首先|举个例子|比如|毕竟", text):
+                anchors.add(index)
+                if offset + 1 < len(section) and re.search(r"[:：，,]$|因为$|首先$|比如$", text):
+                    anchors.add(section[offset + 1])
+                break
     # Keep premises with their conclusions, even when the punchline is late.
     for section in sections:
         for a, b in reversed(list(zip(section, section[1:]))):
-            if b in anchors and (rows[b].get("cutBefore") or re.search(r"只要|如果|要是|虽然|除非|报的价跟", rows[a]["text"])
+            if b in anchors and (rows[b].get("cutBefore") or re.search(r"只要|如果|要是|虽然|除非|报的价跟|再出(?:一|个)|一旦|之所以|原本|本来|假如|万一", rows[a]["text"])
                                  or re.match(r"所以|结果|但|却|才|他不太一样", rows[b]["text"])):
                 anchors.add(a)
-    keep = anchors.copy()
-    remaining = budget - sum(rows[i]["end"] - rows[i]["start"] for i in keep)
-    for i in sorted(scores.keys() - keep, key=lambda i: (-scores[i], i)):
-        length = rows[i]["end"] - rows[i]["start"]
-        if length <= remaining + 0.5:
-            keep.add(i)
-            remaining -= length
-    ranges = []
+    # A question and its immediate answer form one beat, even past the target.
     for section in sections:
-        previous = None
-        for i in section:
-            if i not in keep:
-                continue
-            start, end = rows[i]["start"], rows[i]["end"]
-            if previous is not None and i == previous + 1 and not rows[i].get("cutBefore") and start - ranges[-1]["end"] <= 0.55:
-                ranges[-1]["end"] = end
-            else:
-                ranges.append(dict(start=start, end=end))
-            previous = i
-    return ranges
+        for a, b in zip(section, section[1:]):
+            if re.search(r"为什么|凭什么|怎么会|到底|[？?]$", rows[a]["text"].strip()) and b in anchors:
+                anchors.add(a)
+            if a in anchors and re.match(r"因为|所以|那是因为|原因|并不是|除非|但实际", rows[b]["text"]):
+                anchors.add(b)
+
+    def assemble(keep):
+        ranges = []
+        for section in sections:
+            previous = None
+            for i in section:
+                if i not in keep:
+                    continue
+                start, end = rows[i]["start"], rows[i]["end"]
+                if previous is not None and i == previous + 1 and not rows[i].get("cutBefore") and start - ranges[-1]["end"] <= 0.55:
+                    ranges[-1]["end"] = end
+                else:
+                    ranges.append(dict(start=start, end=end))
+                previous = i
+        return ranges
+
+    def length(parts):
+        return sum(p["end"] - p["start"] for p in parts)
+
+    full = assemble(scores)
+    if length(full) <= budget:
+        return full
+    keep = anchors.copy()
+    chosen = assemble(keep)
+    # Charge natural pauses as well as words. Never trim a sentence to meet the target.
+    for i in sorted(scores.keys() - keep, key=lambda i: (-scores[i], i)):
+        if rows[i].get("cutBefore") and i - 1 not in keep:
+            continue
+        trial = assemble(keep | {i})
+        if length(trial) <= budget:
+            keep.add(i)
+            chosen = trial
+    return chosen
 
 
 def group_topics(candidates):
