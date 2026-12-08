@@ -15,7 +15,7 @@ struct DiscussionClip: Codable, Identifiable {
               let captions else { return self }
         let rows = captions.filter { row in shortParts.contains { row.start >= $0.start && row.start < $0.end } }
         return DiscussionClip(parts: shortParts, captions: rows, start: first.start, end: last.end,
-                              question: question, reason: reason, quote: rows.map(\.text).joined(separator: " "))
+                              editedTitle: editedTitle, question: question, reason: reason, quote: rows.map(\.text).joined(separator: " "))
     }
     var ranges: [ClipRange] {
         (parts ?? [Part(start: start, end: end)]).map { ClipRange(start: $0.start, end: $0.end) }
@@ -31,20 +31,27 @@ struct DiscussionClip: Codable, Identifiable {
             offset += range.end - range.start
         }
         return DiscussionClip(parts: nil, captions: captions == nil ? nil : rows, start: 0, end: offset,
-                              question: question, reason: reason, quote: quote)
+                              editedTitle: editedTitle, question: question, reason: reason, quote: quote)
     }
     let captions: [Caption]?
     let firstID = UUID()
     let start: Double
     let end: Double
+    var editedTitle: String?
     func title(for name: String) -> String {
+        if let edited = editedTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !edited.isEmpty {
+            return edited
+        }
+        return automaticTitle(for: name)
+    }
+    func automaticTitle(for name: String) -> String {
         question.replacingOccurrences(of: "主播", with: name)
     }
     let question: String
     let reason: String
     let quote: String
     var id: UUID { firstID }
-    enum CodingKeys: String, CodingKey { case start, end, question, reason, quote, captions, parts, shortParts }
+    enum CodingKeys: String, CodingKey { case start, end, question, reason, quote, captions, parts, shortParts, editedTitle }
 }
 
 private struct AnalysisEvent: Decodable {
@@ -223,6 +230,11 @@ extension Editor {
         analysisTask?.cancel()
         if let process = analysisProcess, process.isRunning { process.terminate() }
     }
+    func setTitle(_ value: String?, for id: UUID) {
+        guard let i = index, let j = sources[i].discussion?.firstIndex(where: { $0.id == id }) else { return }
+        sources[i].discussion?[j].editedTitle = value
+    }
+
     func chooseDiscussion(_ item: DiscussionClip) {
         guard let i = index, let first = item.ranges.first else { return }
         sources[i].range = first
@@ -264,17 +276,6 @@ struct DiscussionPanel: View {
                     Text("本次未找到有明确分歧的片段。").foregroundStyle(.secondary)
                 }
                 if !items.isEmpty {
-                    HStack {
-                        Text("说话人")
-                        TextField(editor.clip?.displayName ?? "主播", text: Binding(
-                            get: { editor.clip?.speakerName ?? "" },
-                            set: { value in
-                                if let index = editor.index {
-                                    editor.sources[index].speakerName = String(value.prefix(12))
-                                }
-                            }
-                        ))
-                    }
                     Picker("开场口播", selection: $speaker) {
                         Text("小贝").tag("zf_xiaobei")
                         Text("晓晓").tag("zf_xiaoxiao")
@@ -297,7 +298,22 @@ struct DiscussionPanel: View {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(items) { item in
                             VStack(alignment: .leading, spacing: 5) {
-                                Text(item.title(for: editor.clip?.displayName ?? "主播")).font(.headline)
+                                let automatic = item.automaticTitle(for: editor.clip?.displayName ?? "主播")
+                                HStack {
+                                    Text("标题").font(.headline)
+                                    Spacer()
+                                    if item.editedTitle != nil {
+                                        Button("恢复原标题") { editor.setTitle(nil, for: item.id) }
+                                            .controlSize(.small)
+                                    }
+                                }
+                                TextField(automatic, text: Binding(
+                                    get: { item.editedTitle ?? automatic },
+                                    set: { editor.setTitle($0, for: item.id) }
+                                ), axis: .vertical)
+                                .lineLimit(2...5)
+                                .textFieldStyle(.roundedBorder)
+                                .accessibilityLabel("标题")
                                 if item.ranges.count > 1 {
                                     let total = item.ranges.reduce(0.0) { $0 + ($1.end - $1.start) }
                                     Text("\(item.ranges.count) 段 · 合计 " + stamp(total)).foregroundStyle(.mint)
