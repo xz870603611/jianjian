@@ -348,7 +348,10 @@ def personal_opinions(lines, selected):
         if is_value and len(prices) >= 2 and len(set(prices)) == 1 and "加起来" in quote:
             amounts = re.findall(r"([一二三四五六七八九十两0-9]+[条件个套把张只组])(?:也是|加起来|能卖)", quote)
             if len(amounts) >= 2 and amounts[0] != amounts[-1]:
-                title = f"{amounts[0]}能卖{prices[0]}，{amounts[-1]}加起来还是{prices[-1]}？"
+                if "愤怒放下" in quote and "再出" in quote:
+                    title = f"主播越算越怕出货，愤怒放下{amounts[-1]}只值{amounts[0]}价？"
+                else:
+                    title = f"主播算了笔账，{amounts[-1]}加起来只值{amounts[0]}的价？"
             else:
                 title = "数量多了，怎么总价还一样？"
             reason = "主播认为数量增加后总价仍然相近，这个估价是否合理值得讨论。"
