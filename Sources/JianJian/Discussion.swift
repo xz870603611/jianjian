@@ -154,6 +154,7 @@ extension Editor {
         var reportedError: String?
         var clips: [DiscussionClip]?
         for try await line in stream.fileHandleForReading.bytes.lines {
+            if Task.isCancelled { continue }
             if let event = try? JSONDecoder().decode(AnalysisEvent.self, from: Data(line.utf8)) {
                 if let status = event.status { analysisStatus = status }
                 if let error = event.error { reportedError = error }
@@ -165,7 +166,7 @@ extension Editor {
                 lastMessage = String(line.prefix(420))
             }
         }
-        process.waitUntilExit()
+        await Task.detached { process.waitUntilExit() }.value
         analysisProcess = nil
         try Task.checkCancellation()
         guard process.terminationStatus == 0, reportedError == nil else {
@@ -230,6 +231,7 @@ extension Editor {
             var retainedForPreview = false
             defer {
                 if !retainedForPreview { try? files.removeItem(at: stage) }
+                joiningSession = nil
                 analysisURL = nil; analysisTask = nil; analysisProcess = nil
             }
             do {
@@ -247,10 +249,19 @@ extension Editor {
                 }
                 try files.createDirectory(at: stage, withIntermediateDirectories: false)
                 let job = stage.appendingPathComponent("job.json")
-                analysisStatus = "正在识别边缘推广文字…"
+                guard let executable = Bundle.main.executableURL else {
+                    throw AnalysisFailure(message: "无法启动文字识别组件。")
+                }
                 var trim = PromoTrim()
-                for range in item.ranges {
-                    let detected = try await PromoTrim.detect(url: clip.url, start: range.start, end: range.end)
+                for (index, range) in item.ranges.enumerated() {
+                    try Task.checkCancellation()
+                    analysisStatus = "正在识别边缘推广文字 · \(index + 1)/\(item.ranges.count)"
+                    let output = stage.appendingPathComponent("trim-\(index).json")
+                    _ = try await runAnalysisProcess(executable.path, arguments: [
+                        "--detect-promo", clip.url.path, String(range.start), String(range.end), output.path
+                    ])
+                    try Task.checkCancellation()
+                    let detected = try JSONDecoder().decode(PromoTrim.self, from: Data(contentsOf: output))
                     trim.top = max(trim.top, detected.top)
                     trim.bottom = max(trim.bottom, detected.bottom)
                 }
@@ -259,7 +270,11 @@ extension Editor {
                 if item.ranges.count > 1 {
                     analysisStatus = "正在拼接同一话题的片段…"
                     source = stage.appendingPathComponent("joined.mp4")
-                    try await exportClip(source: clip.url, ranges: item.ranges, destination: source) { _ in }
+                    try await exportClip(source: clip.url, ranges: item.ranges, destination: source) { session in
+                        self.joiningSession = session
+                        if Task.isCancelled { session.cancelExport() }
+                    }
+                    joiningSession = nil
                     try Task.checkCancellation()
                     selection = item.joined()
                 }
@@ -334,8 +349,23 @@ extension Editor {
     }
 
     func cancelAnalysis() {
-        analysisTask?.cancel()
-        if let process = analysisProcess, process.isRunning { process.terminate() }
+        guard let task = analysisTask, !task.isCancelled else { return }
+        analysisStatus = "正在取消…"
+        task.cancel()
+        joiningSession?.cancelExport()
+        guard let process = analysisProcess, process.isRunning else { return }
+        process.terminate()
+        // A native framework may still be waiting when SIGTERM arrives.
+        Task {
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard process.isRunning else { return }
+            let pid = process.processIdentifier
+            if getpgid(pid) == pid {
+                killpg(pid, SIGKILL)
+            } else {
+                kill(pid, SIGKILL)
+            }
+        }
     }
     func setTitle(_ value: String?, for id: UUID) {
         guard let i = index, let j = sources[i].discussion?.firstIndex(where: { $0.id == id }) else { return }

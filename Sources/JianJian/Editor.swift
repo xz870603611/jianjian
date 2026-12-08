@@ -57,6 +57,7 @@ func stamp(_ seconds: Double) -> String {
     @Published var analysisURL: URL?
     @Published var analysisStatus = ""
     var analysisProcess: Process?
+    var joiningSession: AVAssetExportSession?
     var analysisTask: Task<Void, Never>?
     let player = AVPlayer()
     var observer: Any?

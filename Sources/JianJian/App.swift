@@ -195,7 +195,19 @@ struct Workspace: View {
     }
 }
 
-@main struct JianJianApp: App {
+@main enum JianJianEntry {
+    @MainActor static func main() {
+        let args = CommandLine.arguments
+        if args.count == 6, args[1] == "--detect-promo",
+           let start = Double(args[3]), let end = Double(args[4]) {
+            PromoTrim.runWorker(source: URL(fileURLWithPath: args[2]), start: start, end: end,
+                                output: URL(fileURLWithPath: args[5]))
+        }
+        JianJianApp.main()
+    }
+}
+
+struct JianJianApp: App {
     var body: some Scene {
         Window(ProcessInfo.processInfo.environment["JIANJIAN_DEV_SESSION"] == nil ? "剪见" : "剪见 · 开发版", id: "editor") { Workspace() }.defaultSize(width: 1100, height: 710)
     }
