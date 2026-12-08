@@ -13,6 +13,7 @@ import numpy as np
 
 from analyze import emit, transcribe
 from setup import terminate_with_children
+from narration import narrate
 
 FF = imageio_ffmpeg.get_ffmpeg_exe()
 INTRO = 2.6
@@ -196,18 +197,13 @@ def render(job, temp):
         raise ValueError("未识别到可用的对白字幕，请选择有清晰原声的片段。")
     title, voice = hook(item)
     emit(status="正在制作开场口播与配乐…")
-    subprocess.run(["/usr/bin/say","-v","Tingting","-r","215","--file-format=WAVE","--data-format=LEI16@24000","-o",str(temp/"voice.wav"),voice],check=True)
-    with wave.open(str(temp/"voice.wav"), "rb") as audio:
-        rate = audio.getframerate()
-        spoken = audio.getnframes() / rate
-        samples = np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2").astype(np.int32)
-    if spoken <= 0:
-        raise ValueError("普通话声音不可用，请在 macOS 中安装婷婷语音。")
+    samples, rate = narrate(temp / "voice.wav", voice, job.get("speaker"))
+    spoken = len(samples) / rate
     accent_cue = next((c for c in cues if re.search("不亏|值得|反对|不同意|但是|不过|比.{1,6}好",c[2])),cues[len(cues)//2])
     accent = accent_cue[0]
     sticker = "值吗？" if re.search("值|亏|赚|划算",item["quote"]) else "听听理由"
     soundbed(temp/"bed.wav", INTRO+span,int.from_bytes(hashlib.sha256(item["quote"].encode()).digest()[:4],"big"),accent)
-    tempo = max(0.75, spoken / (INTRO-0.3))
+    tempo = max(1.0, spoken / (INTRO-0.17))
     words = intro_words(voice, samples, rate, tempo)
     make_overlay(temp/"overlay.ass",title,words,cues,INTRO+span,accent,sticker)
     preview_time = min(start+max(0,span-0.12),start+accent-INTRO)

@@ -34,10 +34,14 @@ def fetch(spec):
     target = ROOT / directory / name
     target.parent.mkdir(parents=True, exist_ok=True)
     checksums = {
+        "onnx/model_quantized.onnx": "fbae9257e1e05ffc727e951ef9b9c98418e6d79f1c9b6b13bd59f5c9028a1478",
+        "voices/zf_xiaobei.bin": "5dde6e1c9c4f12c8b327bc29c0cee361a23b52b952c04636858ba637ec66e640",
+        "voices/zf_xiaoxiao.bin": "03adb5d5e3ddd88b047954e974e651cb0a4b524c985057e5d872e962c7be1169",
+        "voice/tokenizer.json": "77a02c8e164413299b4b4c403b14f8e0e1c1b727db4d46a09d6327b861060a34",
         "weights.npz": "55b6674c9b339702d486e2b1573839a66f8ec8f821ed2886993ef717a86b09f5",
         "model.safetensors": "0979f33d1bc58afcf696d13f57977644e7b11a6f0eec3e631d8e9463d18c0717"
     }
-    expected = checksums.get(name)
+    expected = checksums.get(f"{directory}/{name}", checksums.get(name))
     def valid(path):
         if not path.is_file() or not path.stat().st_size:
             return False

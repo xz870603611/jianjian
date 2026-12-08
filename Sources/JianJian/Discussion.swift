@@ -121,7 +121,7 @@ extension Editor {
         return clips
     }
 
-    func finishDiscussion(_ item: DiscussionClip) {
+    func finishDiscussion(_ item: DiscussionClip, speaker: String) {
         guard let clip, !exporting, analysisURL == nil else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.mpeg4Movie]
@@ -142,10 +142,15 @@ extension Editor {
                 analysisURL = nil; analysisTask = nil; analysisProcess = nil
             }
             do {
-                struct Job: Encodable { let source: String; let duration: Double; let item: DiscussionClip }
+                struct Job: Encodable {
+                    let source: String
+                    let duration: Double
+                    let item: DiscussionClip
+                    let speaker: String
+                }
                 try files.createDirectory(at: stage, withIntermediateDirectories: false)
                 let job = stage.appendingPathComponent("job.json")
-                try JSONEncoder().encode(Job(source: clip.url.path, duration: clip.duration, item: item)).write(to: job)
+                try JSONEncoder().encode(Job(source: clip.url.path, duration: clip.duration, item: item, speaker: speaker)).write(to: job)
                 _ = try await runAnalysisProcess(runtime.appendingPathComponent("venv/bin/python").path,
                                                  arguments: [try script("finish").path, job.path])
                 try Task.checkCancellation()
@@ -177,6 +182,7 @@ extension Editor {
 
 struct DiscussionPanel: View {
     @ObservedObject var editor: Editor
+    @AppStorage("narratorVoice") private var speaker = "zf_xiaoxiao"
     @State private var confirmSetup = false
 
     var body: some View {
@@ -197,6 +203,12 @@ struct DiscussionPanel: View {
                 if items.isEmpty {
                     Text("本次未找到有明确分歧的片段。").foregroundStyle(.secondary)
                 }
+                if !items.isEmpty {
+                    Picker("开场口播", selection: $speaker) {
+                        Text("小贝").tag("zf_xiaobei")
+                        Text("晓晓").tag("zf_xiaoxiao")
+                    }.pickerStyle(.menu)
+                }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(items) { item in
@@ -211,7 +223,7 @@ struct DiscussionPanel: View {
                                         .help("导出卡片标出的时间范围")
                                 }
                                 Button {
-                                    editor.finishDiscussion(item)
+                                    editor.finishDiscussion(item, speaker: speaker)
                                 } label: {
                                     Label("生成成片（16:9）…", systemImage: "wand.and.stars")
                                 }.buttonStyle(.borderedProminent).disabled(editor.analysisURL != nil)
