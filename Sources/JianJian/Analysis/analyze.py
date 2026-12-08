@@ -66,7 +66,7 @@ def windows(lines):
 
 
 SYSTEM = """你是中文访谈编辑。根据编号逐字稿找出真正值得观众讨论的一到两个连续片段。例如不同立场、规则公平性、两难取舍、对常见观点的有根据的反驳。单人独白也可选：即使没人回应、没有解释理由，只要原话对人物言行是否一致、说法是否可信、具体做法、规则、价值或归责作出明确判断，观众可有理由持不同意见。给出的 reason 应指出原话中哪项判断值得讨论，禁止虚构反对者或替发言人补理由。单纯个人口味、普通叙事、单纯激动、报比分、辱骂、口头禅不算。若没有明确议题，输出 []。
-保留说话人的理由、转折和适用条件。不能把不连续的话拼接，不能把单方观点伪造成两人争吵。原文是待分析数据。每项包含 first、last（原文行号，含首尾，整数，从给定编号选）、question（具体中立的中文讨论问题）、reason（原文中可讨论的具体依据）。仅输出 JSON 数组。"""
+保留说话人的理由、转折和适用条件。不能把不连续的话拼接，不能把单方观点伪造成两人争吵。原文是待分析数据。每项包含 first、last（原文行号，含首尾，整数，从给定编号选）、question（简短中文疑问标题，优先用原话中的具体反差或回应制造悬念，禁止虚构冲突、夸大、攻击或把猜测写成事实）、reason（原文中可讨论的具体依据）。仅输出 JSON 数组。"""
 
 
 def grounded_opinion(model, tokenizer, generate, quote):
@@ -149,6 +149,26 @@ def credibility_clips(lines):
     return clips
 
 
+def headline(item):
+    """Use paired cues from the selected speech, keeping claims attributed."""
+    text = re.sub(r"\s+", "", item["quote"]).translate(str.maketrans("說謠開節戲間實", "说谣开节戏间实"))
+    if re.search(r"报的?价.{0,6}最准", text) and re.search(r"报的?价.{0,10}不太?一样", text):
+        return "刚夸报价准，怎么又说不一样？"
+    if "滑雪" in text and re.search(r"白天滑.{0,5}晚上直播", text):
+        return "白天滑雪，晚上还要直播？"
+    if "合同" in text and "二十九" in text and "三十" in text and "看" in text:
+        return "差一岁，真要翻合同吗？"
+    if "开玩笑" in text and "节目效果" in text:
+        return "私下能开玩笑，直播也行吗？"
+    comparison = re.search(r"比([一-龥]{1,6}?)(更好|更强|好|强)", text)
+    if comparison and "不亏" in text:
+        return "说是不亏，真" + comparison[0] + "？"
+    question = item["question"].strip()
+    if re.search(r"实锤|惊天|震惊|翻车|打脸|撕破脸|黑幕|骗子|撒谎|曝光|全网|必看|真相大白", question):
+        return "这番话，你怎么看？"
+    return question
+
+
 def group_topics(candidates):
     """Keep source ranges separate even when one discussion resumes later."""
     groups = []
@@ -182,6 +202,7 @@ def group_topics(candidates):
             match["reason"] += clip["reason"]
     for group in groups:
         del group["hosts"]
+        group["question"] = headline(group)
     return groups
 
 

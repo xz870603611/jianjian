@@ -11,7 +11,7 @@ import wave
 import imageio_ffmpeg
 import numpy as np
 
-from analyze import emit, transcribe
+from analyze import emit, headline, transcribe
 from setup import terminate_with_children
 from narration import narrate
 
@@ -26,13 +26,7 @@ def ff(args, cwd=None):
 
 
 def hook(item):
-    quote = item["quote"]
-    comparison = re.search(r"比([\u4e00-\u9fff]{1,6}?)(更好|更强|好|强)[，。！？,\s]?", quote)
-    if comparison:
-        lead = "说是不亏，" if "不亏" in quote else ""
-        headline = "真比" + comparison[1] + comparison[2] + "？"
-        return headline, lead + headline
-    title = item["question"].strip()
+    title = headline(item)
     if not title.endswith(("?", "？")):
         title = "你认同这个说法吗？"
     return title, title if len(title) <= 15 else "这个判断，你同意吗？"
