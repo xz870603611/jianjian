@@ -150,7 +150,7 @@ extension Editor {
         return clips
     }
 
-    func finishDiscussion(_ item: DiscussionClip, speaker: String) {
+    func finishDiscussion(_ item: DiscussionClip, speaker: String, music: String?, isolateVocals: Bool) {
         guard let clip, !exporting, analysisURL == nil else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.mpeg4Movie]
@@ -177,6 +177,8 @@ extension Editor {
                     let item: DiscussionClip
                     let title: String
                     let speaker: String
+                    let music: String?
+                    let isolateVocals: Bool
                     let trim: PromoTrim
                 }
                 try files.createDirectory(at: stage, withIntermediateDirectories: false)
@@ -199,7 +201,7 @@ extension Editor {
                 }
                 let request = Job(source: source.path, duration: source == clip.url ? clip.duration : selection.end,
                                   item: selection, title: selection.title(for: clip.displayName),
-                                  speaker: speaker, trim: trim)
+                                  speaker: speaker, music: music, isolateVocals: isolateVocals, trim: trim)
                 try JSONEncoder().encode(request).write(to: job)
                 _ = try await runAnalysisProcess(runtime.appendingPathComponent("venv/bin/python").path,
                                                  arguments: [try script("finish").path, job.path])
@@ -233,6 +235,8 @@ extension Editor {
 struct DiscussionPanel: View {
     @ObservedObject var editor: Editor
     @AppStorage("narratorVoice") private var speaker = "zf_xiaoxiao"
+    @AppStorage("isolateVocals") private var isolateVocals = true
+    @AppStorage("musicFile") private var musicFile = ""
     @State private var confirmSetup = false
 
     var body: some View {
@@ -269,6 +273,19 @@ struct DiscussionPanel: View {
                         Text("小贝").tag("zf_xiaobei")
                         Text("晓晓").tag("zf_xiaoxiao")
                     }.pickerStyle(.menu)
+                    Toggle("分离原片背景音乐", isOn: $isolateVocals)
+                    HStack {
+                        Button("配乐…") {
+                            let panel = NSOpenPanel()
+                            panel.allowedContentTypes = [.audio]
+                            if panel.runModal() == .OK, let url = panel.url { musicFile = url.path }
+                        }
+                        Text(musicFile.isEmpty ? "童趣进行曲" : URL(fileURLWithPath: musicFile).lastPathComponent)
+                            .lineLimit(1).truncationMode(.middle)
+                        if !musicFile.isEmpty {
+                            Button("重置") { musicFile = "" }
+                        }
+                    }
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
@@ -291,7 +308,9 @@ struct DiscussionPanel: View {
                                         .help("导出卡片标出的时间范围")
                                 }
                                 Button {
-                                    editor.finishDiscussion(item.forRender, speaker: speaker)
+                                    editor.finishDiscussion(item.forRender, speaker: speaker,
+                                                            music: musicFile.isEmpty ? nil : musicFile,
+                                                            isolateVocals: isolateVocals)
                                 } label: {
                                     Label("生成成片（16:9）…", systemImage: "wand.and.stars")
                                 }.buttonStyle(.borderedProminent).disabled(editor.analysisURL != nil)

@@ -34,6 +34,7 @@ def fetch(spec):
     target = ROOT / directory / name
     target.parent.mkdir(parents=True, exist_ok=True)
     checksums = {
+        "UVR-MDX-NET-Voc_FT.onnx": "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111",
         "onnx/model_quantized.onnx": "fbae9257e1e05ffc727e951ef9b9c98418e6d79f1c9b6b13bd59f5c9028a1478",
         "voices/zf_xiaobei.bin": "5dde6e1c9c4f12c8b327bc29c0cee361a23b52b952c04636858ba637ec66e640",
         "voices/zf_xiaoxiao.bin": "03adb5d5e3ddd88b047954e974e651cb0a4b524c985057e5d872e962c7be1169",
@@ -53,6 +54,8 @@ def fetch(spec):
         return
     temp = target.with_suffix(target.suffix + ".part")
     url = f"https://huggingface.co/{repo}/resolve/{revision}/{name}?download=true&t={int(time.time())}"
+    if name == "UVR-MDX-NET-Voc_FT.onnx":
+        url = f"https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/{name}"
     subprocess.run(["/usr/bin/curl", "-fLsS", "--retry", "3", "--connect-timeout", "15",
                     "-o", str(temp), url], check=True)
     if not valid(temp):

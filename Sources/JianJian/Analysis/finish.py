@@ -1,5 +1,4 @@
 """Render a landscape discussion clip locally using the existing analysis runtime."""
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -14,6 +13,7 @@ import numpy as np
 from analyze import emit, headline, transcribe
 from setup import terminate_with_children
 from narration import narrate
+from vocals import separate
 
 FF = imageio_ffmpeg.get_ffmpeg_exe()
 
@@ -25,11 +25,7 @@ def ff(args, cwd=None):
                    cwd=cwd, check=True)
 
 
-def soundbed(path, length, seed, accent, intro):
-    # Plucked chords, a light bass pulse, and two short editorial accents.
-    rng = np.random.default_rng(seed)
-    beat = 60 / (94 + seed % 16)
-    root = [48, 50, 53, 55][seed % 4]
+def effects(path, length, accent, intro):
     bed = np.zeros(int((length + 0.05) * RATE), dtype=np.float32)
 
     def note(at, duration, pitch, level, decay, glide=0):
@@ -43,11 +39,6 @@ def soundbed(path, length, seed, accent, intro):
         envelope = np.minimum(t / 0.012, 1) * np.exp(-t * decay) * np.minimum((duration-t)/0.025, 1)
         bed[start:start+count] += (np.sin(phase) + 0.18*np.sin(phase*2)) * level * envelope
 
-    for step in range(math.ceil(length / beat)):
-        chord = root + [0, 5, 3, 7][(step // 8) % 4]
-        if step % 4 == 0:
-            note(step*beat, beat*1.8, chord-12, 0.06, 2.6)
-        note(step*beat + beat/2, beat, chord + [12, 15, 19][int(rng.integers(3))], 0.025, 6)
     for at in [intro-0.14, accent]:
         note(at, 0.19, 77, 0.095, 13, 360)
     fade = min(len(bed), int(0.45 * RATE))
@@ -223,7 +214,18 @@ def render(job, temp):
     pair = contrast_pair(cues)
     accent = pair[0] if pair else accent_cue[0]
     sticker = "值吗？" if re.search("值|亏|赚|划算",item["quote"]) else "听听理由"
-    soundbed(temp/"bed.wav", intro+span,int.from_bytes(hashlib.sha256(item["quote"].encode()).digest()[:4],"big"),accent,intro)
+    effects(temp/"effects.wav", intro+span, accent, intro)
+    # Cleyton Kauffman, Children's March Theme (CC0), OpenGameArt.
+    music = Path(job.get("music") or Path(__file__).with_name("Childrens March Theme.ogg")).resolve()
+    if not music.is_file():
+        raise ValueError("找不到选中的配乐，请重新选择。")
+    vocal_input = []
+    body = "1:a:0"
+    if job.get("isolateVocals", True):
+        emit(status="正在分离原片人声与背景音乐…")
+        separate(job["source"], start, span, temp / "vocals.f32")
+        vocal_input = ["-f", "f32le", "-ar", "44100", "-ac", "2", "-i", "vocals.f32"]
+        body = "5:a"
     make_overlay(temp/"overlay.ass",title,cues,intro+span,accent,sticker,intro,pair)
     preview_time = min(start+max(0,span-intro),start+accent-intro)
     emit(status="正在合成16:9 横屏画面、贴纸和字幕…")
@@ -250,14 +252,16 @@ def render(job, temp):
             f"crop=1920:1080:exact=1,setsar=1,format=yuv420p[v{i}]"
         )
     filters.extend(["[v0][v1]concat=n=2:v=1:a=0,ass=overlay.ass[v]",
-        f"[2:a]aresample=48000,adelay=80,apad,atrim=duration={intro},aformat=channel_layouts=stereo[intro]",
-        f"[1:a:0]aresample=48000,apad,atrim=duration={span},aformat=channel_layouts=stereo[body]",
+        f"[2:a]loudnorm=I=-13:TP=-1.5:LRA=7,aresample=48000,adelay=80,apad,atrim=duration={intro},aformat=channel_layouts=stereo[intro]",
+        f"[{body}]loudnorm=I=-16:TP=-1.5:LRA=8,aresample=48000,apad,atrim=duration={span},aformat=channel_layouts=stereo[body]",
         "[intro][body]concat=n=2:v=0:a=1,asplit[voice][key]",
-        "[3:a]aformat=channel_layouts=stereo[music]",
-        "[music][key]sidechaincompress=threshold=0.04:ratio=4:attack=20:release=280[duck]",
-        "[voice][duck]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.95:latency=1[a]"])
+        f"[3:a]atrim=duration={intro+span},asetpts=PTS-STARTPTS,loudnorm=I=-26:TP=-4:LRA=7,"
+        f"aresample=48000,afade=t=in:d=0.25,afade=t=out:st={intro+span-0.65}:d=0.65,aformat=channel_layouts=stereo[music]",
+        "[music][key]sidechaincompress=threshold=0.09:ratio=2.5:attack=15:release=320[duck]",
+        "[voice][duck][4:a]amix=inputs=3:normalize=0:duration=first,alimiter=limit=0.91:level=0:latency=1[a]"])
     ff(["-ss",str(preview_time),"-t",str(min(intro,start+span-preview_time)),"-i",job["source"],
-        "-ss",str(start),"-t",str(span),"-i",job["source"],"-i","voice.wav","-i","bed.wav",
+        "-ss",str(start),"-t",str(span),"-i",job["source"],"-i","voice.wav","-stream_loop","-1","-i",str(music),
+        "-i","effects.wav",*vocal_input,
         "-filter_complex_threads","3","-filter_complex",";".join(filters),"-map","[v]","-map","[a]",
         "-c:v","libx264","-threads","4","-preset","fast","-crf","17","-c:a","aac","-b:a","192k",
         "-movflags","+faststart+use_metadata_tags","-metadata",f"title={title}",
