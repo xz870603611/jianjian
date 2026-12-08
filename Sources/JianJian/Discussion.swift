@@ -147,10 +147,14 @@ extension Editor {
                     let duration: Double
                     let item: DiscussionClip
                     let speaker: String
+                    let trim: PromoTrim
                 }
                 try files.createDirectory(at: stage, withIntermediateDirectories: false)
                 let job = stage.appendingPathComponent("job.json")
-                try JSONEncoder().encode(Job(source: clip.url.path, duration: clip.duration, item: item, speaker: speaker)).write(to: job)
+                analysisStatus = "正在识别边缘推广文字…"
+                let trim = try await PromoTrim.detect(url: clip.url, start: item.start, end: item.end)
+                let request = Job(source: clip.url.path, duration: clip.duration, item: item, speaker: speaker, trim: trim)
+                try JSONEncoder().encode(request).write(to: job)
                 _ = try await runAnalysisProcess(runtime.appendingPathComponent("venv/bin/python").path,
                                                  arguments: [try script("finish").path, job.path])
                 try Task.checkCancellation()

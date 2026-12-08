@@ -167,7 +167,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     events = []
     def add(a,b,style,text,layer=1):
         events.append(f"Dialogue: {layer},{timecode(a)},{timecode(b)},Base,,0,0,0,,{{{style}}}{text}")
-    add(0,INTRO,r"\an7\pos(50,52)\fs33\bord1","AI 合成口播")
     intro_art(add, title, words)
     for a,b,text in cues:
         add(a,min(b,duration),r"\pos(960,942)\fs58\bord5\shad2",safe(text))
@@ -208,10 +207,15 @@ def render(job, temp):
     make_overlay(temp/"overlay.ass",title,words,cues,INTRO+span,accent,sticker)
     preview_time = min(start+max(0,span-0.12),start+accent-INTRO)
     emit(status="正在合成16:9 横屏画面、贴纸和字幕…")
+    trim = job.get("trim", {})
+    top, bottom = trim.get("top", 0), trim.get("bottom", 0)
+    crop = ""
+    if top or bottom:
+        crop = f"crop=iw:ih-ceil(ih*{top}/2)*2-ceil(ih*{bottom}/2)*2:0:ceil(ih*{top}/2)*2,"
     filters = []
     for i in (0,1):
         timing = f"tpad=stop_mode=clone:stop_duration={INTRO},trim=duration={INTRO},eq=brightness=-0.12:saturation=0.82," if i == 0 else ""
-        filters.extend([f"[{i}:v]fps=30,{timing}setpts=PTS-STARTPTS,scale=trunc(ih*dar/2+0.5)*2:ih,setsar=1,split=2[plate{i}][main{i}]",
+        filters.extend([f"[{i}:v]fps=30,{timing}setpts=PTS-STARTPTS,{crop}scale=trunc(ih*dar/2+0.5)*2:ih,setsar=1,split=2[plate{i}][main{i}]",
             f"[plate{i}]scale=480:270:force_original_aspect_ratio=increase,crop=480:270,boxblur=12:2,eq=brightness=-0.17:saturation=0.75,scale=1920:1080[bg{i}]",
             f"[main{i}]scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2[fg{i}]",
             f"[bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p[v{i}]"])
