@@ -168,17 +168,35 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     def add(a,b,style,text,layer=1):
         events.append(f"Dialogue: {layer},{timecode(a)},{timecode(b)},Base,,0,0,0,,{{{style}}}{text}")
     intro_art(add, title, words)
+    emphasis = re.compile("血赚|不亏|划算|值得|反对|不同意|但是|不过|没亏|亏了|赚了")
+    callout_shown = False
     for a,b,text in cues:
-        add(a,min(b,duration),r"\pos(960,942)\fs58\bord5\shad2",safe(text))
+        line = safe(text)
+        match = emphasis.search(line)
+        if match:
+            keyword = match.group()
+            line = line[:match.start()] + r"{\1c&H59DDFF&}" + keyword + r"{\1c&HFFFFFF&}" + line[match.end():]
+            # Echo a spoken phrase once, away from the main reaction beat.
+            if not callout_shown and a + 1.6 < accent and b - a > 0.7:
+                stop = min(a + 1.15, b, duration)
+                slide = r"\move(205,344,285,344,0,160)\frz6\fad(65,135)"
+                add(a, stop, slide + r"\p1\bord5\3c&HFFFFFF&\1c&H59DDFF&\shad4",
+                    "m 0 7 l 286 0 276 100 64 100 30 126 38 100 6 104", 2)
+                add(a, stop, r"\move(205,332,285,332,0,160)\frz6\fad(65,135)\fs60\bord0\shad0\1c&H28221B&",
+                    keyword + "！", 3)
+                callout_shown = True
+        add(a,min(b,duration),r"\pos(960,942)\fs58\bord5\shad2",line)
     # An original cut-paper reaction face with an irregular white edge and ink features.
     start, end = accent, min(duration, accent+1.35)
     if end-start > 0.2:
-        anchor = r"\an7\pos(230,330)\frz5\fad(80,140)"
+        anchor = (r"\an7\move(204,360,230,330,0,170)\frz14\fad(55,140)"
+                  r"\fscx65\fscy65\t(0,170,\fscx112\fscy112\frz2)"
+                  r"\t(170,300,\fscx100\fscy100\frz5)")
         polygon = "m 4 12 l 28 16 42 0 63 14 90 6 98 27 119 36 110 57 121 76 100 87 91 106 65 99 44 112 30 91 7 91 13 64 0 46 14 34"
         add(start,end,anchor+r"\p1\1c&H8DF8D5&\3c&HFFFFFF&\bord6\shad3",polygon,2)
         add(start,end,anchor+r"\p1\bord0\shad0\1c&H28221B&",
             "m 33 40 l 44 40 44 52 33 52 m 74 40 l 85 40 85 52 74 52 m 46 67 b 54 78 67 78 75 64 l 71 62 b 64 68 56 70 50 64",3)
-        add(start,end,r"\an8\pos(295,460)\fs44\bord4\fad(80,140)",sticker,3)
+        add(start,end,r"\an8\move(295,485,295,460,0,210)\fs44\bord4\fad(80,140)",sticker,3)
     path.write_text(header+"\n".join(events)+"\n",encoding="utf-8")
 
 
@@ -212,14 +230,21 @@ def render(job, temp):
     crop = ""
     if top or bottom:
         crop = f"crop=iw:ih-ceil(ih*{top}/2)*2-ceil(ih*{bottom}/2)*2:0:ceil(ih*{top}/2)*2,"
+    # Animate the footage before compositing so captions stay fixed and sharp.
+    beat = max(0, accent - INTRO)
+    intro_zoom = f"0.045*(1-cos(PI*t/{INTRO}))/2"
+    reaction_zoom = f"0.055*pow(sin(PI*clip((t-{beat:.4f}+0.35)/1.65,0,1)),2)"
     filters = []
     for i in (0,1):
         timing = f"tpad=stop_mode=clone:stop_duration={INTRO},trim=duration={INTRO},eq=brightness=-0.12:saturation=0.82," if i == 0 else ""
+        zoom = intro_zoom if i == 0 else reaction_zoom
         filters.append(
             f"[{i}:v]fps=30,{timing}setpts=PTS-STARTPTS,{crop}"
             "scale=trunc(ih*dar/2+0.5)*2:ih,setsar=1,"
             "scale=1920:1080:force_original_aspect_ratio=increase:force_divisible_by=2,"
-            f"crop=1920:1080:(iw-ow)/2:(ih-oh)/2,setsar=1,format=yuv420p[v{i}]"
+            "crop=1920:1080,setsar=1,"
+            f"scale=w='1920+4*round(480*({zoom}))':h=-2:eval=frame,"
+            f"crop=1920:1080:exact=1,setsar=1,format=yuv420p[v{i}]"
         )
     filters.extend(["[v0][v1]concat=n=2:v=1:a=0,ass=overlay.ass[v]",
         f"[2:a]aresample=48000,atempo={tempo:.4f},adelay=80,apad,atrim=duration={INTRO},aformat=channel_layouts=stereo[intro]",
