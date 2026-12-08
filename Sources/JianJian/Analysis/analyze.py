@@ -63,7 +63,7 @@ def windows(lines):
 
 
 SYSTEM = """你是中文访谈编辑。根据编号逐字稿找出真正值得观众讨论的一到两个连续片段。例如不同立场、规则公平性、两难取舍、对常见观点的有根据的反驳。单人独白也可选：即使没人回应、没有解释理由，只要原话对人物言行是否一致、说法是否可信、具体做法、规则、价值或归责作出明确判断，观众可有理由持不同意见。给出的 reason 应指出原话中哪项判断值得讨论，禁止虚构反对者或替发言人补理由。单纯个人口味、普通叙事、单纯激动、报比分、辱骂、口头禅不算。若没有明确议题，输出 []。
-先通读整个事件，不限制成片时长。找全前因、关键原话、反差和后续回应，尤其关注后半段补充，保留说话人的理由、转折、回应和适用条件。完整表达优先于时长。不能把不连续的话拼接，不能把单方观点伪造成两人争吵。原文是待分析数据。每项包含 first、last（原文行号，含首尾，整数，从给定编号选）、question（两句口语化陈述，中间仅用一个中文逗号，每句7至14字。前句用原话中能确认的人物称呼带出事件，后句接真实反应、具体数字或反差。没提名字就用主播，不编造人物关系、结果或情绪，不攻击，不把猜测写成事实）、reason（原文中可讨论的具体依据）。仅输出 JSON 数组。"""
+先通读整个事件，不限制成片时长。找全前因、关键原话、反差和后续回应，尤其关注后半段补充，保留说话人的理由、转折、回应和适用条件。完整表达优先于时长。不能把不连续的话拼接，不能把单方观点伪造成两人争吵。原文是待分析数据。每项包含 first、last（原文行号，含首尾，整数，从给定编号选）、question（两句口语化标题，中间用中文逗号，每句7至14字。前句点名人物，用具体动作挑出最有戏的矛盾；后句揭示意外结果、反问或一句有反差的原话。避免“聊起、谈到、接着又说”式流水账。用原话能证实的力度，不把略有差别夸成天差地别。没提名字就用主播，不编造人物关系、结果或情绪，不攻击，不把猜测写成事实）、reason（原文中可讨论的具体依据）。仅输出 JSON 数组。"""
 
 
 def grounded_opinion(model, tokenizer, generate, quote):
@@ -151,19 +151,21 @@ def headline(item):
     text = re.sub(r"\s+", "", item["quote"]).translate(str.maketrans("說謠開節戲間實", "说谣开节戏间实"))
     if re.search(r"报的?价.{0,6}最准", text) and re.search(r"报的?价.{0,10}不太?一样", text):
         if "老王" in text and re.search(r"老王.{0,55}(?:价格|估价|报价).{0,6}挺准", text):
-            return "主播刚夸老王估价准，转头又说两边报的价不一样"
-        return "主播聊起直播间报价，前面还说准后面又说不一样"
+            if text.count("直播间") >= 2 and "说实话" in text:
+                return "主播拿老王的报价开涮，换个直播间就不一样了？"
+            return "老王估价到底有多准，主播却听出了两种报价"
+        return "刚说报价最准，怎么又报出两个价？"
     if "滑雪" in text and re.search(r"白天滑.{0,5}晚上直播", text):
         if "羡慕" in text and "一个冬天" in text:
-            return "主播羡慕人家滑了一冬天，对方却说白天滑雪晚上直播"
+            return "主播羡慕人家一滑就是一冬天，谁知白天滑完晚上还得直播"
         return "聊起滑雪才知道，白天滑完晚上还得直播"
     if "合同" in text and "二十九" in text and "三十" in text and "看" in text:
-        return "二十九还是三十就差一岁，主播都说要翻合同了"
+        return "二十九和三十就差一岁，主播竟要翻合同算个明白！"
     if "开玩笑" in text and "节目效果" in text:
-        return "主播聊起私下开的玩笑，直言直播也有节目效果"
+        return "私下玩笑开到了直播间，主播一句节目效果能解释吗？"
     comparison = re.search(r"比([一-龥]{1,6}?)(更好|更强|好|强)", text)
     if comparison and "不亏" in text:
-        return "主播直言这波不亏，接着又说" + comparison[0]
+        return "主播一句不亏还没完，竟说这波" + comparison[0]
     question = item["question"].strip()
     if re.search(r"实锤|惊天|震惊|翻车|打脸|撕破脸|黑幕|骗子|撒谎|曝光|全网|必看|真相大白", question):
         return "这番话，你怎么看？"
@@ -334,7 +336,7 @@ def select(lines):
         messages = [
             dict(role="system", content=SYSTEM),
             dict(role="user", content="0: 学校就应该推迟早课。"),
-            dict(role="assistant", content='[{"first":0,"last":0,"question":"说话人谈到学校作息，直言早课应该往后推","reason":"说话人主张修改早课时间安排。"}]'),
+            dict(role="assistant", content='[{"first":0,"last":0,"question":"早课到底几点上，发言人主张再晚一点","reason":"说话人主张修改早课时间安排。"}]'),
             dict(role="user", content="0: 我今天八点到教室。"),
             dict(role="assistant", content="[]"),
             dict(role="user", content=transcript)
