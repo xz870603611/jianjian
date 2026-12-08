@@ -22,6 +22,23 @@ struct Workspace: View {
     @AppStorage("showDiscussionPanel") private var showDiscussion = false
     private var busy: Bool { editor.importing || editor.exporting }
     var body: some View {
+        Group {
+            if let draft = editor.draft {
+                DraftWorkspace(editor: editor, draft: draft)
+            } else {
+                sourceWorkspace
+            }
+        }
+        .preferredColorScheme(.dark).tint(mint)
+        .sheet(item: $editor.finishedPreview) { preview in
+            FinishedPreviewView(preview: preview, editor: editor)
+        }
+        .alert("剪见", isPresented: Binding(get: { editor.error != nil }, set: { if !$0 { editor.error = nil } })) {
+            Button("好") { editor.error = nil }
+        } message: { Text(editor.error ?? "") }
+    }
+
+    private var sourceWorkspace: some View {
         VStack(spacing: 1) {
             HStack(spacing: 12) {
                 Image(systemName: "scissors").foregroundStyle(mint)
@@ -85,10 +102,32 @@ struct Workspace: View {
                     }
                 }.padding(14).frame(width: showDiscussion ? 278 : 215).background(panel)
                 VStack(spacing: 0) {
-                    HStack { Text("播放器").font(.headline); Spacer(); Text(editor.current?.lastPathComponent ?? "").lineLimit(1).foregroundStyle(.secondary) }.padding(14)
+                    HStack {
+                        Text("播放器").font(.headline)
+                        if showDiscussion, editor.previewItem != nil {
+                            Picker("文字预览", selection: $editor.textPreview) {
+                                Text("原片").tag(Editor.TextPreview.original)
+                                Text("标题预览").tag(Editor.TextPreview.title)
+                                Text("字幕预览").tag(Editor.TextPreview.subtitle)
+                            }.pickerStyle(.segmented).labelsHidden().frame(width: 242)
+                        }
+                        Spacer()
+                        Text(editor.current?.lastPathComponent ?? "").lineLimit(1).foregroundStyle(.secondary)
+                    }.padding(14)
                     ZStack {
                         Color.black
-                        if editor.clip != nil { Monitor(player: editor.player) } else {
+                        if let clip = editor.clip {
+                            Monitor(player: editor.player)
+                                .overlay {
+                                    if showDiscussion, let item = editor.previewItem, editor.textPreview != .original {
+                                        LiveTextPreview(item: item, name: clip.displayName,
+                                                        title: editor.textPreview == .title,
+                                                        position: editor.position, playing: editor.playing,
+                                                        layout: editor.textPreview == .title ? $editor.titleLayout : $editor.subtitleLayout)
+                                            .id(editor.textPreview)
+                                    }
+                                }
+                        } else {
                             VStack(spacing: 14) {
                                 Image(systemName: "film.stack").font(.system(size: 40, weight: .light)).foregroundStyle(mint)
                                 Text("拖入视频开始剪辑").font(.title3)
@@ -152,9 +191,7 @@ struct Workspace: View {
             guard !busy, !urls.isEmpty else { return false }
             editor.ingest(urls); return true
         }
-        .alert("剪见", isPresented: Binding(get: { editor.error != nil }, set: { if !$0 { editor.error = nil } })) {
-            Button("好") { editor.error = nil }
-        } message: { Text(editor.error ?? "") }
+
     }
 }
 

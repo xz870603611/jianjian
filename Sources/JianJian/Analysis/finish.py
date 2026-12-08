@@ -93,7 +93,34 @@ def ass_color(rgb):
     return f"&H{rgb & 255:02X}{rgb >> 8 & 255:02X}{rgb >> 16 & 255:02X}&"
 
 
-def intro_art(add, title, intro, color, style):
+def text_transform(layout, width, height, title):
+    maximum = min(2, (1690 if title else 1810) / max(1, width), 900 / max(1, height))
+    zoom = min(maximum, max(0.4, layout.get("scale", 1)))
+    angle = math.radians(abs(layout.get("rotation", 0)))
+    rotated_width = width * math.cos(angle) + height * math.sin(angle)
+    rotated_height = height * math.cos(angle) + width * math.sin(angle)
+    margin_x = max(0, 920 - rotated_width * zoom * (0.53 if title else 0.5))
+    margin_y = max(0, 480 - rotated_height * zoom / 2)
+    home = -450 + height / 2 if title else 402
+    x = min(margin_x, max(-margin_x, layout.get("x", 0)))
+    y = min(margin_y, max(-margin_y, home + layout.get("y", 0)))
+    return round(960 + x), 540 + y, zoom
+
+
+def lettering(layout, comic=False):
+    font = safe(layout.get("fontName", "Heiti SC"))
+    alpha = round(255 * (1 - layout.get("opacity", 1)))
+    angle = (2 if comic else 0) - layout.get("rotation", 0)
+    return rf"\fn{font}\alpha&H{alpha:02X}&\frz{angle}"
+
+
+def offset_edges(add, start, end, base, text, distance, border, center):
+    for x, color in [(center - distance, "&HFAF425&"), (center + distance, "&H6040FF&")]:
+        shifted = base.replace(r"\3c&H0D090E&", "").replace(rf"\pos({center},", rf"\pos({x},")
+        add(start, end, shifted + rf"\bord{border}\3c{color}", text, 0)
+
+
+def intro_art(add, title, intro, color, style, layout, mobile=False):
     text = safe(title).strip() or "精彩片段"
     first, _, second = text.partition("，")
     if first and second and max(len(first), len(second)) <= 18:
@@ -103,20 +130,36 @@ def intro_art(add, title, intro, color, style):
         lines = [text[i:i+width] for i in range(0, len(text), width)]
     else:
         lines = [text]
-    # Reserve the bottom half for the speaker. Frame zero must contain all lines.
-    y = 90
-    for line in lines:
-        size = min(135 if len(lines) == 3 else 190, 1640 // len(line))
-        y += size // 2
-        base = rf"\an5\pos(960,{y})\fs{size}\b1\shad0\fad(0,150)\1c{color}"
+    sizes = [min(135 if len(lines) == 3 else 190, 1640 // len(line)) for line in lines]
+    height = sum(sizes) + 44 * (len(lines) - 1)
+    width = max(size * len(line) for size, line in zip(sizes, lines))
+    x, center, zoom = text_transform(layout, width, height, True)
+    y = center - height * zoom / 2
+    if mobile:
+        y = 460 + (y - 90) * 1.8
+    origin = round(y + height * zoom / 2)
+    for index, (line, size) in enumerate(zip(lines, sizes)):
+        y += size * zoom / 2
+        base = rf"\an5\pos({x},{round(y)})\fs{round(size * zoom)}\b1\shad0\fad(0,150)\1c{color}"
+        base += lettering(layout, style == "comic") + rf"\org({x},{origin})"
+        if not mobile and layout.get("animated", True):
+            delay = index * min(360, int(intro * 320))
+            base += (rf"\t({delay},{delay+145},\fscx106\fscy106)"
+                     rf"\t({delay+145},{delay+360},\fscx100\fscy100)")
         if style == "comic":
-            base += r"\frz2\fax-0.11"
+            base += r"\fax-0.11"
             add(0, intro, base + r"\bord19\3c&H140C12&\4a&H00&\4c&H140C12&\xshad6\yshad14", line)
             add(0, intro, base + r"\bord14\3c&HFFFFFF&", line, 2)
+        elif style == "offset":
+            offset_edges(add, 0, intro, base, line, 12, 10, x)
+        elif style == "halo":
+            add(0, intro, base + rf"\3c{color}\bord22\blur15", line)
+            add(0, intro, base + r"\3c&H000000&\bord14", line, 2)
         elif style == "glow":
             add(0, intro, base + rf"\3c{color}\bord18\blur22", line)
-        add(0, intro, base + r"\3c&H100C10&\bord9", line, 3)
-        y += size // 2 + 44
+        border = 9 * layout.get("stroke", 1)
+        add(0, intro, base + rf"\3c&H100C10&\bord{border}", line, 3)
+        y += (size / 2 + 44) * zoom
 
 
 def contrast_pair(cues):
@@ -195,7 +238,7 @@ def belt_animation(add, steps):
         add(at, stop, r"\pos(1226,222)\fs96\bord0\shad0\1c&H54E5FF&" + pop, price, 4)
 
 
-def make_overlay(path, title, cues, duration, accent, sticker, intro, pair, appearance=None):
+def make_overlay(path, title, cues, duration, accent, sticker, intro, pair, appearance=None, timeline=None):
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1920
@@ -210,29 +253,61 @@ Style: Base,Heiti SC,58,&H00FFFFFF,&H00FFFFFF,&H00201C18,&H70201C18,-1,0,0,0,100
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     events = []
+    decorations = []
     def add(a,b,style,text,layer=1):
         events.append(f"Dialogue: {layer},{timecode(a)},{timecode(b)},Base,,0,0,0,,{{{style}}}{text}")
+    def decorate(a, b, style, text, layer=1):
+        decorations.append((a, b, style, text, layer))
+        if timeline is None:
+            add(a, b, style, text, layer)
     appearance = appearance or {}
-    style = appearance.get("style", "comic")
+    legacy_style = appearance.get("style", "comic")
+    title_style = appearance.get("titleStyle", legacy_style)
+    style = appearance.get("subtitleStyle", legacy_style)
     title_color = ass_color(appearance.get("titleColor", 0xFFE600))
     subtitle = ass_color(appearance.get("subtitleColor", 0xFFFFFF))
     emphasis_color = "&H59DDFF&" if subtitle == "&HFFFFFF&" else subtitle
     price_color = "&H9BEE43&" if subtitle == "&HFFFFFF&" else subtitle
-    intro_art(add, title, intro, title_color, style)
-    caption_style = rf"\pos(960,942)\fs60\bord5\1c{subtitle}\3c&H0D090E&"
+    title_layout = appearance.get("titleLayout", {})
+    titles = [(0, intro, title)] if timeline is None else [
+        (clip["start"], clip["end"], clip["text"]) for clip in timeline
+        if clip["kind"] == "title" and clip["text"].strip()
+    ]
+    for start, end, text in titles:
+        if start < 0.01:
+            intro_art(add, text, end - start, title_color, title_style, title_layout, mobile=True)
+    mobile_header = header.replace("PlayResY: 1080", "PlayResY: 2560")
+    path.with_name("mobile.ass").write_text(mobile_header + "\n".join(events) + "\n", encoding="utf-8")
+    events.clear()
+    for start, end, text in titles:
+        def shifted(a, b, tags, line, layer=1):
+            add(start + a, start + b, tags, line, layer)
+        intro_art(shifted, text, end - start, title_color, title_style, title_layout)
+    subtitle_layout = appearance.get("subtitleLayout", {})
+    border = 5 * subtitle_layout.get("stroke", 1)
+    caption_effect = lettering(subtitle_layout) + rf"\bord{border}\1c{subtitle}\3c&H0D090E&"
     if style == "comic":
-        caption_style += r"\fax-0.07\shad4\4a&H00&\4c&H0D090E&"
+        caption_effect += r"\fax-0.07\shad4\4a&H00&\4c&H0D090E&"
+    elif style in ("offset", "halo") and subtitle_layout.get("animated", True):
+        caption_effect += r"\shad0\b1\fscx94\fscy94\t(0,110,\fscx100\fscy100)"
     elif style == "glow":
-        caption_style += r"\shad0"
+        caption_effect += r"\shad0"
+    if subtitle_layout.get("animated") and style not in ("offset", "halo"):
+        caption_effect += r"\fscx94\fscy94\t(0,110,\fscx100\fscy100)"
     steps = belt_sequence(cues, title)
     if steps:
-        belt_animation(add, steps)
+        belt_animation(decorate, steps)
     emphasis = re.compile("真来了|真的假的|够便宜|[一两二三123]条|血赚|不亏|划算|值得|反对|不同意|但是|不过|没亏|亏了|赚了")
     callout_shown = pair is not None or bool(steps)
     for a,b,text in cues:
         line = safe(text)
-        if style == "glow":
-            add(a, min(b, duration), caption_style + rf"\3c{subtitle}\bord8\blur12", line, 0)
+        x, y, zoom = text_transform(subtitle_layout, len(line) * 60, 60, False)
+        caption_style = rf"\pos({x},{round(y)})\fs{round(60 * zoom)}" + caption_effect
+        if style == "offset":
+            offset_edges(add, a, min(b, duration), caption_style, line, 5, 5, x)
+        elif style in ("glow", "halo"):
+            glow = caption_style.replace(r"\3c&H0D090E&", "")
+            add(a, min(b, duration), glow + rf"\3c{subtitle}\bord8\blur12", line, 0)
         match = emphasis.search(line)
         if match:
             keyword = match.group()
@@ -241,9 +316,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             if not callout_shown and a + 1.6 < accent and b - a > 0.7:
                 stop = min(a + 1.15, b, duration)
                 slide = r"\move(205,344,285,344,0,160)\frz6\fad(65,135)"
-                add(a, stop, slide + r"\p1\bord5\3c&HFFFFFF&\1c&H59DDFF&\shad4",
+                decorate(a, stop, slide + r"\p1\bord5\3c&HFFFFFF&\1c&H59DDFF&\shad4",
                     "m 0 7 l 286 0 276 100 64 100 30 126 38 100 6 104", 2)
-                add(a, stop, r"\move(205,332,285,332,0,160)\frz6\fad(65,135)\fs60\bord0\shad0\1c&H28221B&",
+                decorate(a, stop, r"\move(205,332,285,332,0,160)\frz6\fad(65,135)\fs60\bord0\shad0\1c&H28221B&",
                     keyword + "！", 3)
                 callout_shown = True
         if steps and steps[0][0] <= a < steps[-1][1]:
@@ -256,21 +331,57 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if reaction:
         start, end = reaction[0], min(duration, reaction[0] + 1.22)
         burst = r"\move(363,470,363,395,0,170)\frz12\fad(50,140)\fscx55\fscy55\t(0,150,\fscx115\fscy115)\t(150,260,\fscx100\fscy100)"
-        add(start, end, burst + r"\p1\bord7\shad5\1c&H2D5BF9&\3c&HFFFFFF&",
+        decorate(start, end, burst + r"\p1\bord7\shad5\1c&H2D5BF9&\3c&HFFFFFF&",
             "m 0 80 l 63 70 38 9 118 45 156 0 189 43 258 12 234 70 296 90 236 116 260 169 185 143 144 190 115 143 32 173 62 114", 3)
-        add(start, end, burst + r"\fs103\bord6\shad1\1c&HFFFFFF&", "？！", 4)
+        decorate(start, end, burst + r"\fs103\bord6\shad1\1c&HFFFFFF&", "？！", 4)
     if not steps and pair and not reaction:
-        comparison_card(add, pair, duration)
+        comparison_card(decorate, pair, duration)
     elif not steps and not reaction and end-start > 0.2:
         anchor = (r"\an7\move(204,360,230,330,0,170)\frz14\fad(55,140)"
                   r"\fscx65\fscy65\t(0,170,\fscx112\fscy112\frz2)"
                   r"\t(170,300,\fscx100\fscy100\frz5)")
         polygon = "m 4 12 l 28 16 42 0 63 14 90 6 98 27 119 36 110 57 121 76 100 87 91 106 65 99 44 112 30 91 7 91 13 64 0 46 14 34"
-        add(start,end,anchor+r"\p1\1c&H8DF8D5&\3c&HFFFFFF&\bord6\shad3",polygon,2)
-        add(start,end,anchor+r"\p1\bord0\shad0\1c&H28221B&",
+        decorate(start,end,anchor+r"\p1\1c&H8DF8D5&\3c&HFFFFFF&\bord6\shad3",polygon,2)
+        decorate(start,end,anchor+r"\p1\bord0\shad0\1c&H28221B&",
             "m 33 40 l 44 40 44 52 33 52 m 74 40 l 85 40 85 52 74 52 m 46 67 b 54 78 67 78 75 64 l 71 62 b 64 68 56 70 50 64",3)
-        add(start,end,r"\an8\move(295,485,295,460,0,210)\fs44\bord4\fad(80,140)",sticker,3)
+        decorate(start,end,r"\an8\move(295,485,295,460,0,210)\fs44\bord4\fad(80,140)",sticker,3)
     path.write_text(header+"\n".join(events)+"\n",encoding="utf-8")
+    return decorations
+
+
+def cover_frame(source, start, span, beat, crop):
+    # Uniform samples across the whole edit, with extra weight near the spoken payoff.
+    fps = min(4, 96 / span)
+    raw = subprocess.check_output([
+        FF, "-v", "error", "-ss", str(start), "-t", str(span), "-i", source,
+        "-vf", f"fps={fps}:start_time=0,{crop}scale=192:108:force_original_aspect_ratio=increase,crop=192:108,format=gray",
+        "-frames:v", "96", "-f", "rawvideo", "-"
+    ])
+    frames = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 108, 192).astype(np.float32)
+    if len(frames) < 2:
+        return start, 0.5
+    times = (np.arange(len(frames)) + 0.5) / fps
+    motion = np.abs(np.diff(frames, axis=0, prepend=frames[:1]))
+    sharpness = np.abs(np.diff(frames, axis=2)).mean(axis=(1, 2))
+    exposure = np.minimum(frames.mean(axis=(1, 2)), 255 - frames.mean(axis=(1, 2)))
+    scores = (sharpness / max(1, sharpness.max()) + np.minimum(exposure / 65, 1)
+              + 0.65 * np.exp(-abs(times - beat - 0.4) / 1.6)
+              + 0.35 * np.minimum(motion.mean(axis=(1, 2)) / 10, 1))
+    best = int(scores.argmax())
+    # Suppress busy HUD text and animated game textures when locating the speaker.
+    nearby = slice(max(0, best-4), best+5)
+    texture = np.abs(np.diff(frames[nearby], axis=2)).mean(axis=0)
+    texture = texture.reshape(12, 9, 191).mean(axis=1).repeat(9, axis=0)
+    activity = (motion[nearby, :, :191].mean(axis=0) / (1 + (texture / 10)**3)).mean(axis=0)
+    # A 3:4 crop spans 81 of the 192 sampled columns.
+    windows = np.convolve(activity, np.ones(81), mode="valid")
+    center = (windows.argmax() + 40.5) / 192 if windows.max() > 1.2 * windows.mean() else 0.5
+    # Keep corner camera insets intact when the activity is near an edge.
+    if center < 0.34:
+        center = 40.5 / 192
+    elif center > 0.66:
+        center = 1 - 40.5 / 192
+    return start + min(times[best], max(0, span - 0.1)), center
 
 
 def render(job, temp):
@@ -309,8 +420,7 @@ def render(job, temp):
         separate(job["source"], start, span, temp / "vocals.f32")
         vocal_input = ["-f", "f32le", "-ar", "44100", "-ac", "2", "-i", "vocals.f32"]
         body = "5:a"
-    make_overlay(temp/"overlay.ass",title,cues,intro+span,accent,sticker,intro,pair,job.get("appearance"))
-    preview_time = min(start+max(0,span-intro),start+accent-intro)
+    decorations = make_overlay(temp/"overlay.ass",title,cues,intro+span,accent,sticker,intro,pair,job.get("appearance"))
     emit(status="正在合成16:9 横屏画面、贴纸和字幕…")
     trim = job.get("trim", {})
     top, bottom = trim.get("top", 0), trim.get("bottom", 0)
@@ -319,12 +429,13 @@ def render(job, temp):
         crop = f"crop=iw:ih-ceil(ih*{top}/2)*2-ceil(ih*{bottom}/2)*2:0:ceil(ih*{top}/2)*2,"
     # Animate the footage before compositing so captions stay fixed and sharp.
     beat = max(0, accent - intro)
-    intro_zoom = f"0.045*(1-cos(PI*max(0,t-0.4)/{max(0.1, intro-0.4)}))/2"
+    preview_time, focus = cover_frame(job["source"], start, span, beat, crop)
+    intro_zoom = f"0.045*sin(PI*t/(2*{intro}))"
     strength = 0.07 if pair else 0.045
     reaction_zoom = f"{strength}*pow(sin(PI*clip((t-{beat:.4f}+0.35)/1.65,0,1)),2)"
     filters = []
     for i in (0,1):
-        timing = f"tpad=start_mode=clone:start_duration=0.4:stop_mode=clone:stop_duration={intro},trim=duration={intro},eq=brightness=-0.12:saturation=0.82," if i == 0 else ""
+        timing = f"tpad=stop_mode=clone:stop_duration={intro},trim=duration={intro},eq=brightness=-0.12:saturation=0.82," if i == 0 else ""
         zoom = intro_zoom if i == 0 else reaction_zoom
         filters.append(
             f"[{i}:v]fps=30,{timing}setpts=PTS-STARTPTS,{crop}"
@@ -334,28 +445,53 @@ def render(job, temp):
             f"scale=w='1920+4*round(480*({zoom}))':h=-2:eval=frame,"
             f"crop=1920:1080:exact=1,setsar=1,format=yuv420p[v{i}]"
         )
-    filters.extend(["[v0][v1]concat=n=2:v=1:a=0,ass=overlay.ass[v]",
+    draft = job.get("draft", False)
+    overlay = "" if draft else ",ass=overlay.ass"
+    audio = ("[voice]anull[a];[duck]anull[bed]" if draft else
+             "[voice][duck][4:a]amix=inputs=3:normalize=0:duration=first,alimiter=limit=0.91:level=0:latency=1[a]")
+    filters.extend([f"[v0][v1]concat=n=2:v=1:a=0{overlay}[v]",
         f"[2:a]loudnorm=I=-13:TP=-1.5:LRA=7,aresample=48000,adelay=80,apad,atrim=duration={intro},aformat=channel_layouts=stereo[intro]",
         f"[{body}]loudnorm=I=-16:TP=-1.5:LRA=8,aresample=48000,apad,atrim=duration={span},aformat=channel_layouts=stereo[body]",
         "[intro][body]concat=n=2:v=0:a=1,asplit[voice][key]",
         f"[3:a]atrim=duration={intro+span},asetpts=PTS-STARTPTS,loudnorm=I=-26:TP=-4:LRA=7,"
         f"aresample=48000,afade=t=in:d=0.25,afade=t=out:st={intro+span-0.65}:d=0.65,aformat=channel_layouts=stereo[music]",
         "[music][key]sidechaincompress=threshold=0.09:ratio=2.5:attack=15:release=320[duck]",
-        "[voice][duck][4:a]amix=inputs=3:normalize=0:duration=first,alimiter=limit=0.91:level=0:latency=1[a]"])
+        audio])
+    output = ["-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-threads", "4",
+              "-preset", "fast", "-crf", "17", "-c:a", "aac", "-b:a", "192k",
+              "-movflags", "+faststart+use_metadata_tags", "-metadata", f"title={title}",
+              "-metadata", "comment=开场含AI合成口播；字幕由语音识别生成。", "render.mp4"]
+    if draft:
+        from draft import create_tracks
+        emit(status="正在生成独立的视频、文字和音频轨道…")
+        output = ["-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-threads", "4",
+                  "-preset", "veryfast", "-crf", "14", "-c:a", "aac", "-b:a", "256k", "base.mp4",
+                  "-map", "[bed]", "-c:a", "pcm_s16le", "music.wav"]
+        create_tracks(temp, title, intro, span, cues, decorations, focus, ff, timecode)
     ff(["-ss",str(preview_time),"-t",str(min(intro,start+span-preview_time)),"-i",job["source"],
         "-ss",str(start),"-t",str(span),"-i",job["source"],"-i","voice.wav","-stream_loop","-1","-i",str(music),
         "-i","effects.wav",*vocal_input,
-        "-filter_complex_threads","3","-filter_complex",";".join(filters),"-map","[v]","-map","[a]",
-        "-c:v","libx264","-threads","4","-preset","fast","-crf","17","-c:a","aac","-b:a","192k",
-        "-movflags","+faststart+use_metadata_tags","-metadata",f"title={title}",
-        "-metadata","comment=开场含AI合成口播；字幕由语音识别生成。","render.mp4"],temp)
+        "-filter_complex_threads","3","-filter_complex",";".join(filters),*output],temp)
+    if draft:
+        return
+    ff(["-i", "render.mp4", "-frames:v", "1", "-q:v", "2", "desktop.jpg"], temp)
+    mobile = (crop + "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,setsar=1,"
+              f"crop=810:1080:{round(1920*focus-405)}:0,scale=1080:1440:flags=lanczos,"
+              "eq=brightness=-0.09:contrast=1.06,ass=mobile.ass")
+    ff(["-ss", str(preview_time), "-i", job["source"], "-vf", mobile,
+        "-frames:v", "1", "-q:v", "2", "mobile.jpg"], temp)
 
 
 if __name__ == "__main__":
     terminate_with_children()
     try:
         job_file = Path(sys.argv[1]).resolve()
-        render(json.loads(job_file.read_text()),job_file.parent)
+        request = json.loads(job_file.read_text())
+        if "timeline" in request:
+            from draft import export_tracks
+            export_tracks(request, job_file.parent, ff, make_overlay, timecode)
+        else:
+            render(request,job_file.parent)
     except Exception as exc:
         emit(error=str(exc) or type(exc).__name__)
         sys.exit(1)

@@ -54,7 +54,7 @@ extension Editor {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 guard let self else { return }
                 guard FileManager.default.fileExists(atPath: request.path),
-                      !self.importing, !self.exporting, self.analysisURL == nil, NSApp.modalWindow == nil else { continue }
+                      self.draft == nil, !self.importing, !self.exporting, self.analysisURL == nil, NSApp.modalWindow == nil else { continue }
                 let session = DevelopmentSession(items: self.sources.map {
                     .init(url: $0.url, start: $0.range.start, end: $0.range.end, speakerName: $0.speakerName, discussionRevision: $0.discussionRevision, discussion: $0.discussion)
                 }, current: self.current, position: self.position)

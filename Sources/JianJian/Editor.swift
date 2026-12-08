@@ -37,6 +37,21 @@ func stamp(_ seconds: Double) -> String {
     @Published var progress = 0.0
     @Published var error: String?
     @Published var result: URL?
+    enum TextPreview { case original, title, subtitle }
+    @Published var titleLayout = TextLayout.load("titleLayout") {
+        didSet { titleLayout.save("titleLayout") }
+    }
+    @Published var subtitleLayout = TextLayout.load("subtitleLayout") {
+        didSet { subtitleLayout.save("subtitleLayout") }
+    }
+    @Published var textPreview = TextPreview.title
+    @Published var previewID: UUID?
+    var previewItem: DiscussionClip? {
+        guard let items = clip?.discussion else { return nil }
+        return items.first { $0.id == previewID } ?? items.first
+    }
+    @Published var draft: EditDraft?
+    @Published var finishedPreview: FinishedPreview?
     @Published var analysisURL: URL?
     @Published var analysisStatus = ""
     var analysisProcess: Process?

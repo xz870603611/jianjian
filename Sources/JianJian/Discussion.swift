@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import AVKit
 import ClipCore
 import CryptoKit
 import SwiftUI
@@ -8,7 +9,10 @@ import UniformTypeIdentifiers
 struct TextAppearance: Encodable {
     let titleColor: Int
     let subtitleColor: Int
-    let style: String
+    let titleStyle: String
+    let subtitleStyle: String
+    let titleLayout: TextLayout
+    let subtitleLayout: TextLayout
 }
 
 struct DiscussionClip: Codable, Identifiable {
@@ -163,25 +167,62 @@ extension Editor {
         return clips
     }
 
-    func finishDiscussion(_ item: DiscussionClip, speaker: String, music: String?, isolateVocals: Bool,
-                          appearance: TextAppearance) {
-        guard let clip, !exporting, analysisURL == nil else { return }
+    func movieDestination(_ filename: String, source: URL) -> URL? {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.mpeg4Movie]
-        panel.nameFieldStringValue = clip.url.deletingPathExtension().lastPathComponent
+        panel.nameFieldStringValue = filename
+        guard panel.runModal() == .OK, let destination = panel.url else { return nil }
+        guard destination.resolvingSymlinksInPath().standardizedFileURL != source.resolvingSymlinksInPath().standardizedFileURL
+        else { error = "请选择新的成片路径，保留原视频。"; return nil }
+        return destination
+    }
+
+    func saveFinished(_ stage: URL, to destination: URL) throws {
+        let files = FileManager.default
+        let folder = destination.deletingLastPathComponent()
+        let name = destination.deletingPathExtension().lastPathComponent
+        var covers: [URL] = []
+        do {
+            for (file, label) in [("desktop.jpg", "横版封面"), ("mobile.jpg", "手机封面")] {
+                var cover = folder.appendingPathComponent("\(name)-\(label).jpg")
+                var number = 2
+                while files.fileExists(atPath: cover.path) {
+                    cover = folder.appendingPathComponent("\(name)-\(label)-\(number).jpg")
+                    number += 1
+                }
+                try files.copyItem(at: stage.appendingPathComponent(file), to: cover)
+                covers.append(cover)
+            }
+            let rendered = stage.appendingPathComponent("render.mp4")
+            if files.fileExists(atPath: destination.path) {
+                _ = try files.replaceItemAt(destination, withItemAt: rendered)
+            } else {
+                try files.moveItem(at: rendered, to: destination)
+            }
+        } catch {
+            for cover in covers { try? files.removeItem(at: cover) }
+            throw error
+        }
+    }
+
+    func finishDiscussion(_ item: DiscussionClip, speaker: String, music: String?, isolateVocals: Bool,
+                          appearance: TextAppearance, preview: Bool = false, draft: Bool = false) {
+        guard let clip, !exporting, analysisURL == nil else { return }
+        let filename = clip.url.deletingPathExtension().lastPathComponent
             + "-成片-" + stamp(item.start).replacingOccurrences(of: ":", with: "-") + ".mp4"
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
-        guard destination.resolvingSymlinksInPath().standardizedFileURL != clip.url.resolvingSymlinksInPath().standardizedFileURL
-        else { error = "请选择新的成片路径，保留原视频。"; return }
+        let destination = (preview || draft) ? nil : movieDestination(filename, source: clip.url)
+        guard preview || draft || destination != nil else { return }
         pause()
-        result = nil
+        if !preview { result = nil }
         analysisURL = clip.url
         analysisStatus = "正在准备成片…"
         analysisTask = Task {
             let files = FileManager.default
-            let stage = destination.deletingLastPathComponent().appendingPathComponent(".jianjian-" + UUID().uuidString)
+            let folder = destination?.deletingLastPathComponent() ?? files.temporaryDirectory
+            let stage = folder.appendingPathComponent(".jianjian-" + UUID().uuidString)
+            var retainedForPreview = false
             defer {
-                try? files.removeItem(at: stage)
+                if !retainedForPreview { try? files.removeItem(at: stage) }
                 analysisURL = nil; analysisTask = nil; analysisProcess = nil
             }
             do {
@@ -195,6 +236,7 @@ extension Editor {
                     let isolateVocals: Bool
                     let appearance: TextAppearance
                     let trim: PromoTrim
+                    let draft: Bool
                 }
                 try files.createDirectory(at: stage, withIntermediateDirectories: false)
                 let job = stage.appendingPathComponent("job.json")
@@ -217,18 +259,67 @@ extension Editor {
                 let request = Job(source: source.path, duration: source == clip.url ? clip.duration : selection.end,
                                   item: selection, title: selection.title(for: clip.displayName),
                                   speaker: speaker, music: music, isolateVocals: isolateVocals,
-                                  appearance: appearance, trim: trim)
+                                  appearance: appearance, trim: trim, draft: draft)
                 try JSONEncoder().encode(request).write(to: job)
                 _ = try await runAnalysisProcess(runtime.appendingPathComponent("venv/bin/python").path,
                                                  arguments: [try script("finish").path, job.path])
                 try Task.checkCancellation()
-                let rendered = stage.appendingPathComponent("render.mp4")
-                if files.fileExists(atPath: destination.path) {
-                    _ = try files.replaceItemAt(destination, withItemAt: rendered)
-                } else {
-                    try files.moveItem(at: rendered, to: destination)
+                if let destination {
+                    try saveFinished(stage, to: destination)
+                    if current == clip.url { result = destination }
+                } else if current == clip.url {
+                    pause()
+                    if draft {
+                        self.draft = try EditDraft(folder: stage, source: clip.url, filename: filename)
+                    } else {
+                        finishedPreview = FinishedPreview(folder: stage, source: clip.url, filename: filename)
+                    }
+                    retainedForPreview = true
                 }
-                if current == clip.url { result = destination }
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    func renderDraft(_ draft: EditDraft, appearance: TextAppearance, preview: Bool) {
+        guard analysisURL == nil else { return }
+        let target = preview ? nil : movieDestination(draft.filename, source: draft.source)
+        guard preview || target != nil else { return }
+        draft.seek(draft.position)
+        analysisURL = draft.source
+        analysisStatus = "正在合成多轨草稿…"
+        analysisTask = Task {
+            struct Request: Encodable {
+                let timeline: [TimelinePiece]
+                let folder: String
+                let appearance: TextAppearance
+            }
+            let files = FileManager.default
+            let parent = target?.deletingLastPathComponent() ?? files.temporaryDirectory
+            let stage = parent.appendingPathComponent(".jianjian-" + UUID().uuidString)
+            var retained = false
+            defer {
+                if !retained { try? files.removeItem(at: stage) }
+                analysisURL = nil
+                analysisTask = nil
+                analysisProcess = nil
+            }
+            do {
+                try files.createDirectory(at: stage, withIntermediateDirectories: false)
+                let job = stage.appendingPathComponent("timeline.json")
+                let request = Request(timeline: draft.pieces, folder: draft.folder.path, appearance: appearance)
+                try JSONEncoder().encode(request).write(to: job)
+                _ = try await runAnalysisProcess(runtime.appendingPathComponent("venv/bin/python").path,
+                                                 arguments: [try script("finish").path, job.path])
+                try Task.checkCancellation()
+                if let target {
+                    try saveFinished(stage, to: target)
+                    result = target
+                } else {
+                    finishedPreview = FinishedPreview(folder: stage, source: draft.source, filename: draft.filename)
+                    retained = true
+                }
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
@@ -241,11 +332,15 @@ extension Editor {
     }
     func setTitle(_ value: String?, for id: UUID) {
         guard let i = index, let j = sources[i].discussion?.firstIndex(where: { $0.id == id }) else { return }
+        previewID = id
+        textPreview = .title
         sources[i].discussion?[j].editedTitle = value
     }
 
     func chooseDiscussion(_ item: DiscussionClip) {
         guard let i = index, let first = item.ranges.first else { return }
+        previewID = item.id
+        textPreview = .subtitle
         sources[i].range = first
         result = nil
         seek(item.start)
@@ -253,15 +348,19 @@ extension Editor {
     }
 }
 
-struct DiscussionPanel: View {
-    @ObservedObject var editor: Editor
-    @AppStorage("narratorVoice") private var speaker = "zf_xiaoxiao"
-    @AppStorage("isolateVocals") private var isolateVocals = true
-    @AppStorage("titleRGB") private var titleColor = 0xFFE600
-    @AppStorage("subtitleRGB") private var subtitleColor = 0xFFFFFF
-    @AppStorage("textStyle") private var style = "comic"
+protocol TextStyleControls {}
+extension TextStyleControls {
+    func stylePicker(_ label: String, selection: Binding<String>) -> some View {
+        Picker(label, selection: selection) {
+            Text("抖音风·红蓝错位").tag("offset")
+            Text("发光粗描边").tag("halo")
+            Text("漫画立体").tag("comic")
+            Text("霓虹发光").tag("glow")
+            Text("经典描边").tag("outline")
+        }.pickerStyle(.menu)
+    }
 
-    private func colorBinding(_ rgb: Binding<Int>) -> Binding<Color> {
+    func colorBinding(_ rgb: Binding<Int>) -> Binding<Color> {
         Binding(get: {
             let value = rgb.wrappedValue
             return Color(.sRGB, red: Double(value >> 16 & 255) / 255,
@@ -275,6 +374,17 @@ struct DiscussionPanel: View {
         })
     }
 
+}
+
+struct DiscussionPanel: View, TextStyleControls {
+    @ObservedObject var editor: Editor
+    @AppStorage("narratorVoice") private var speaker = "zf_xiaoxiao"
+    @AppStorage("isolateVocals") private var isolateVocals = true
+    @AppStorage("titleRGB") private var titleColor = 0xFFE600
+    @AppStorage("subtitleRGB") private var subtitleColor = 0xFFFFFF
+    @AppStorage("titleStyle") private var titleStyle = UserDefaults.standard.string(forKey: "textStyle") ?? "comic"
+    @AppStorage("subtitleStyle") private var subtitleStyle = UserDefaults.standard.string(forKey: "textStyle") ?? "comic"
+
     @AppStorage("musicFile") private var musicFile = ""
     private var selectedMusic: String? {
         if !musicFile.isEmpty { return musicFile }
@@ -282,6 +392,15 @@ struct DiscussionPanel: View {
             .appendingPathComponent("Library/Application Support/JianJian/Overturn（反转进行曲）.m4a")
         return FileManager.default.fileExists(atPath: localTrack.path) ? localTrack.path : nil
     }
+    private func render(_ item: DiscussionClip, preview: Bool, draft: Bool = false) {
+        let appearance = TextAppearance(titleColor: titleColor, subtitleColor: subtitleColor,
+                                        titleStyle: titleStyle, subtitleStyle: subtitleStyle,
+                                        titleLayout: editor.titleLayout, subtitleLayout: editor.subtitleLayout)
+        editor.finishDiscussion(item.forRender, speaker: speaker, music: selectedMusic,
+                                isolateVocals: isolateVocals, appearance: appearance, preview: preview, draft: draft)
+    }
+
+    @FocusState private var editingTitle: UUID?
     @State private var confirmSetup = false
 
     var body: some View {
@@ -294,8 +413,14 @@ struct DiscussionPanel: View {
                     Button("取消") { editor.cancelAnalysis() }
                 }
             } else {
-                Button(editor.clip?.discussion == nil ? "分析争议片段" : "重新分析") {
-                    if editor.modelsReady { editor.analyze() } else { confirmSetup = true }
+                HStack {
+                    if let item = editor.previewItem {
+                        Button("AI 一键成片") { render(item, preview: false, draft: true) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    Button(editor.clip?.discussion == nil ? "分析争议片段" : "重新分析") {
+                        if editor.modelsReady { editor.analyze() } else { confirmSetup = true }
+                    }
                 }.disabled(editor.clip == nil)
             }
             if editor.analysisURL != editor.current, let items = editor.clip?.discussion {
@@ -305,16 +430,14 @@ struct DiscussionPanel: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         if !items.isEmpty {
-                            Picker("艺术字", selection: $style) {
-                                Text("漫画立体").tag("comic")
-                                Text("霓虹发光").tag("glow")
-                                Text("经典描边").tag("outline")
-                            }.pickerStyle(.menu)
+                            stylePicker("标题艺术字", selection: $titleStyle)
+                            stylePicker("字幕艺术字", selection: $subtitleStyle)
                             HStack {
                                 ColorPicker("标题色", selection: colorBinding($titleColor), supportsOpacity: false)
                                 Spacer()
                                 ColorPicker("字幕色", selection: colorBinding($subtitleColor), supportsOpacity: false)
                             }
+                            Text("成品旁会保存横版和手机竖版封面").font(.caption).foregroundStyle(.secondary)
                             Picker("开场口播", selection: $speaker) {
                                 Text("小贝").tag("zf_xiaobei")
                                 Text("晓晓").tag("zf_xiaoxiao")
@@ -338,6 +461,14 @@ struct DiscussionPanel: View {
                                 let automatic = item.automaticTitle(for: editor.clip?.displayName ?? "主播")
                                 HStack {
                                     Text("标题").font(.headline)
+                                    if editor.previewItem?.id == item.id {
+                                        Text("当前预览").font(.caption).foregroundStyle(.mint)
+                                    } else {
+                                        Button("选为预览") {
+                                            editor.previewID = item.id
+                                            editor.textPreview = .title
+                                        }.controlSize(.small)
+                                    }
                                     Spacer()
                                     if item.editedTitle != nil {
                                         Button("恢复原标题") { editor.setTitle(nil, for: item.id) }
@@ -351,6 +482,7 @@ struct DiscussionPanel: View {
                                 .lineLimit(2...5)
                                 .textFieldStyle(.roundedBorder)
                                 .accessibilityLabel("标题")
+                                .focused($editingTitle, equals: item.id)
                                 if item.ranges.count > 1 {
                                     let total = item.ranges.reduce(0.0) { $0 + ($1.end - $1.start) }
                                     Text("\(item.ranges.count) 段 · 合计 " + stamp(total)).foregroundStyle(.mint)
@@ -366,15 +498,13 @@ struct DiscussionPanel: View {
                                     Button("导出 MP4…") { editor.save(discussion: item) }
                                         .help("导出卡片标出的时间范围")
                                 }
-                                Button {
-                                    let appearance = TextAppearance(titleColor: titleColor,
-                                                                    subtitleColor: subtitleColor, style: style)
-                                    editor.finishDiscussion(item.forRender, speaker: speaker,
-                                                            music: selectedMusic,
-                                                            isolateVocals: isolateVocals, appearance: appearance)
-                                } label: {
-                                    Label("生成成片（16:9）…", systemImage: "wand.and.stars")
-                                }.buttonStyle(.borderedProminent).disabled(editor.analysisURL != nil)
+                                HStack {
+                                    Button("预览成片") { render(item, preview: true) }
+                                    Button("直接导出…") { render(item, preview: false) }
+                                        .buttonStyle(.borderedProminent)
+                                }.disabled(editor.analysisURL != nil || editor.exporting)
+                                Button("AI 一键成片 · 编辑草稿") { render(item, preview: false, draft: true) }
+                                    .buttonStyle(.borderedProminent)
                             }.frame(maxWidth: .infinity, alignment: .leading)
                             Divider()
                         }
@@ -383,11 +513,91 @@ struct DiscussionPanel: View {
             }
             Spacer(minLength: 0)
         }
+        .onChange(of: editingTitle) { id in
+            if let id {
+                editor.previewID = id
+                editor.textPreview = .title
+            }
+        }
+        .onChange(of: titleStyle) { _ in editor.textPreview = .title }
+        .onChange(of: subtitleStyle) { _ in editor.textPreview = .subtitle }
+        .onChange(of: titleColor) { _ in editor.textPreview = .title }
+        .onChange(of: subtitleColor) { _ in editor.textPreview = .subtitle }
         .alert("准备本地分析模型？", isPresented: $confirmSetup) {
             Button("下载并分析") { editor.analyze() }
             Button("取消", role: .cancel) {}
         } message: {
             Text("首次使用需联网下载约 1.4 GB 模型和运行组件。普通话转写与观点分析均在这台 Mac 上完成。")
         }
+    }
+}
+
+final class FinishedPreview: Identifiable {
+    let folder: URL
+    let source: URL
+    let filename: String
+    let player: AVPlayer
+
+    init(folder: URL, source: URL, filename: String) {
+        self.folder = folder
+        self.source = source
+        self.filename = filename
+        player = AVPlayer(url: folder.appendingPathComponent("render.mp4"))
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: folder)
+    }
+}
+
+struct FinishedPreviewView: View {
+    let preview: FinishedPreview
+    @ObservedObject var editor: Editor
+    @Environment(\.dismiss) private var dismiss
+    @State private var tab = "video"
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Picker("成片预览", selection: $tab) {
+                Text("成片").tag("video")
+                Text("横版封面").tag("desktop")
+                Text("手机封面").tag("mobile")
+            }.pickerStyle(.segmented).labelsHidden().frame(width: 320)
+            ZStack {
+                Color.black
+                if tab == "video" {
+                    VideoPlayer(player: preview.player)
+                } else if let cover = NSImage(contentsOf: preview.folder.appendingPathComponent(tab + ".jpg")) {
+                    Image(nsImage: cover).resizable().scaledToFit()
+                } else {
+                    Text("封面读取失败")
+                }
+            }.frame(width: 704, height: 396)
+            HStack {
+                Button("返回调整") { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                if let failure { Text(failure).font(.caption).foregroundStyle(.red) }
+                Button("保存成片和封面…") {
+                    preview.player.pause()
+                    guard let url = editor.movieDestination(preview.filename, source: preview.source) else {
+                        failure = editor.error
+                        editor.error = nil
+                        return
+                    }
+                    do {
+                        try editor.saveFinished(preview.folder, to: url)
+                        editor.result = url
+                        dismiss()
+                    } catch {
+                        failure = error.localizedDescription
+                    }
+                }.buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(18)
+        .onAppear { preview.player.play() }
+        .onChange(of: tab) { if $0 != "video" { preview.player.pause() } }
+        .onDisappear { preview.player.pause() }
     }
 }
