@@ -111,7 +111,45 @@ def captions(item, rows, source_name):
     return cues
 
 
-def make_overlay(path, title, voice, cues, duration, accent, sticker):
+def intro_words(voice, samples, rate, tempo):
+    text = safe(voice)
+    parts = re.split(r"[，,。！!？?]", text, maxsplit=1)
+    if len(parts) != 2 or not all(parts):
+        return "", text, 0
+    # Align the second line with the end of the pause in the synthesized voice.
+    expected = len(parts[0]) / len(text.rstrip("？?")) * len(samples) / rate
+    size = rate // 100
+    blocks = samples[:len(samples)//size*size].reshape(-1, size)
+    if not len(blocks):
+        return "", text, 0
+    quiet = np.max(np.abs(blocks), axis=1) < 420
+    edges = np.diff(np.r_[False, quiet, False].astype(int))
+    pauses = [end / 100 for start, end in zip(np.where(edges == 1)[0], np.where(edges == -1)[0])
+              if end-start >= 7 and abs(end/100-expected) < 0.38]
+    onset = min(pauses, key=lambda t: abs(t-expected), default=expected)
+    return parts[0], parts[1], min(1.65, max(0.45, 0.08 + onset/tempo))
+
+
+def intro_art(add, title, words):
+    lead, focus, onset = words
+    ink = r"\an5\frz3\fax-0.10\3c&H191221&\4c&H201327&\bord8\shad6\blur0.6\fad(110,180)"
+    if lead:
+        add(0, INTRO, ink + r"\move(930,167,930,145,0,220)\fs92\fsp4", lead)
+    y = 274 if lead else 204
+    size = min(150, 1430 // max(1, len(focus)))
+    motion = r"\fscx92\fscy92\t(0,155,0.65,\fscx102\fscy102)\t(155,300,\fscx100\fscy100)"
+    style = ink + rf"\pos(960,{y})\fs{size}\fsp3\1c&H59DDFF&" + motion
+    add(onset, INTRO, style, focus, 2)
+    width = min(970, int(size * len(focus) * 0.76))
+    baseline = y + int(size * 0.52)
+    stroke = rf"\an7\pos({960-width//2},{baseline})\frz3\p1\bord1\shad1\1c&H59DDFF&\fad(130,190)"
+    add(onset + 0.12, INTRO, stroke,
+        f"m 0 9 b {width//4} 0 {width//2} 0 {width} 6 l {width-28} 11 b {width//2} 7 {width//4} 9 7 21")
+    if not lead and safe(title) != focus:
+        add(0, INTRO, r"\pos(960,920)\fs58\bord5\fad(120,180)", wrap(safe(title), 24))
+
+
+def make_overlay(path, title, words, cues, duration, accent, sticker):
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1920
@@ -129,9 +167,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     def add(a,b,style,text,layer=1):
         events.append(f"Dialogue: {layer},{timecode(a)},{timecode(b)},Base,,0,0,0,,{{{style}}}{text}")
     add(0,INTRO,r"\an7\pos(50,52)\fs33\bord1","AI 合成口播")
-    add(0,INTRO,r"\an5\pos(960,178)\fs84\bord3\1c&H8DF8D5&", wrap(safe(title),18))
-    if voice != title:
-        add(0,INTRO,r"\pos(960,942)\fs54",wrap(safe(voice),14))
+    intro_art(add, title, words)
     for a,b,text in cues:
         add(a,min(b,duration),r"\pos(960,942)\fs58\bord5\shad2",safe(text))
     # An original cut-paper reaction face with an irregular white edge and ink features.
@@ -162,24 +198,27 @@ def render(job, temp):
     emit(status="正在制作开场口播与配乐…")
     subprocess.run(["/usr/bin/say","-v","Tingting","-r","215","--file-format=WAVE","--data-format=LEI16@24000","-o",str(temp/"voice.wav"),voice],check=True)
     with wave.open(str(temp/"voice.wav"), "rb") as audio:
-        spoken = audio.getnframes()/audio.getframerate()
+        rate = audio.getframerate()
+        spoken = audio.getnframes() / rate
+        samples = np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2").astype(np.int32)
     if spoken <= 0:
         raise ValueError("普通话声音不可用，请在 macOS 中安装婷婷语音。")
     accent_cue = next((c for c in cues if re.search("不亏|值得|反对|不同意|但是|不过|比.{1,6}好",c[2])),cues[len(cues)//2])
     accent = accent_cue[0]
     sticker = "值吗？" if re.search("值|亏|赚|划算",item["quote"]) else "听听理由"
     soundbed(temp/"bed.wav", INTRO+span,int.from_bytes(hashlib.sha256(item["quote"].encode()).digest()[:4],"big"),accent)
-    make_overlay(temp/"overlay.ass",title,voice,cues,INTRO+span,accent,sticker)
+    tempo = max(0.75, spoken / (INTRO-0.3))
+    words = intro_words(voice, samples, rate, tempo)
+    make_overlay(temp/"overlay.ass",title,words,cues,INTRO+span,accent,sticker)
     preview_time = min(start+max(0,span-0.12),start+accent-INTRO)
     emit(status="正在合成16:9 横屏画面、贴纸和字幕…")
     filters = []
     for i in (0,1):
-        timing = f"tpad=stop_mode=clone:stop_duration={INTRO},trim=duration={INTRO}," if i == 0 else ""
+        timing = f"tpad=stop_mode=clone:stop_duration={INTRO},trim=duration={INTRO},eq=brightness=-0.12:saturation=0.82," if i == 0 else ""
         filters.extend([f"[{i}:v]fps=30,{timing}setpts=PTS-STARTPTS,scale=trunc(ih*dar/2+0.5)*2:ih,setsar=1,split=2[plate{i}][main{i}]",
             f"[plate{i}]scale=480:270:force_original_aspect_ratio=increase,crop=480:270,boxblur=12:2,eq=brightness=-0.17:saturation=0.75,scale=1920:1080[bg{i}]",
             f"[main{i}]scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2[fg{i}]",
             f"[bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p[v{i}]"])
-    tempo=max(0.75,spoken/(INTRO-0.3))
     filters.extend(["[v0][v1]concat=n=2:v=1:a=0,ass=overlay.ass[v]",
         f"[2:a]aresample=48000,atempo={tempo:.4f},adelay=80,apad,atrim=duration={INTRO},aformat=channel_layouts=stereo[intro]",
         f"[1:a:0]aresample=48000,apad,atrim=duration={span},aformat=channel_layouts=stereo[body]",

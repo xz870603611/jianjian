@@ -20,12 +20,12 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>剪见</string>
 <key>CFBundleExecutable</key><string>JianJian</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.5.1</string>
-<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>0.5.2</string>
+<key>CFBundleVersion</key><string>7</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
 codesign --force --sign - "$app"
 ln -s /Applications "$stage/Applications"
-hdiutil create -ov -volname "剪见" -srcfolder "$stage" -format UDZO "$destination/剪见-0.5.1-$(uname -m).dmg"
+hdiutil create -ov -volname "剪见" -srcfolder "$stage" -format UDZO "$destination/剪见-0.5.2-$(uname -m).dmg"
