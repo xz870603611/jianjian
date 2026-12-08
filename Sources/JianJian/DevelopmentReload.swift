@@ -10,6 +10,7 @@ struct DevelopmentSession: Codable {
         let speakerName: String?
         let discussionRevision: String?
         let discussion: [DiscussionClip]?
+        let transcript: [DiscussionClip.Caption]?
     }
     let items: [Item]
     let current: URL?
@@ -32,6 +33,7 @@ extension Editor {
                         if let revision, item.discussionRevision == revision {
                             self.sources[i].discussionRevision = revision
                             self.sources[i].discussion = item.discussion
+                            self.sources[i].transcript = item.transcript
                         } else if item.url == session.current, item.discussion != nil {
                             refreshCurrent = true
                         }
@@ -56,7 +58,7 @@ extension Editor {
                 guard FileManager.default.fileExists(atPath: request.path),
                       self.draft == nil, !self.importing, !self.exporting, self.analysisURL == nil, NSApp.modalWindow == nil else { continue }
                 let session = DevelopmentSession(items: self.sources.map {
-                    .init(url: $0.url, start: $0.range.start, end: $0.range.end, speakerName: $0.speakerName, discussionRevision: $0.discussionRevision, discussion: $0.discussion)
+                    .init(url: $0.url, start: $0.range.start, end: $0.range.end, speakerName: $0.speakerName, discussionRevision: $0.discussionRevision, discussion: $0.discussion, transcript: $0.transcript)
                 }, current: self.current, position: self.position)
                 do {
                     try JSONEncoder().encode(session).write(to: file, options: .atomic)

@@ -13,10 +13,12 @@ struct Source: Identifiable {
         let name = speakerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !name.isEmpty { return name }
         let filename = url.deletingPathExtension().lastPathComponent
+        if filename.hasPrefix("梦幻老王") { return "老王" }
         return filename.contains("旭旭宝宝") || filename.contains("宝哥") ? "宝哥" : "主播"
     }
     var discussionRevision: String?
     var discussion: [DiscussionClip]?
+    var transcript: [DiscussionClip.Caption]?
     var waveform: Waveform = .loading
     var range: ClipRange
     var id: URL { url }
@@ -48,7 +50,7 @@ func stamp(_ seconds: Double) -> String {
     @Published var previewID: UUID?
     var previewItem: DiscussionClip? {
         guard let items = clip?.discussion else { return nil }
-        return items.first { $0.id == previewID } ?? items.first
+        return items.first { $0.id == previewID && $0.feedback != -1 } ?? items.first { $0.feedback != -1 }
     }
     @Published var draft: EditDraft?
     @Published var finishedPreview: FinishedPreview?

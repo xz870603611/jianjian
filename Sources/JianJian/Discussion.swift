@@ -44,6 +44,8 @@ struct DiscussionClip: Codable, Identifiable {
                               editedTitle: editedTitle, question: question, reason: reason, quote: quote)
     }
     let captions: [Caption]?
+    var category: String?
+    var feedback: Int?
     let firstID = UUID()
     let start: Double
     let end: Double
@@ -61,12 +63,13 @@ struct DiscussionClip: Codable, Identifiable {
     let reason: String
     let quote: String
     var id: UUID { firstID }
-    enum CodingKeys: String, CodingKey { case start, end, question, reason, quote, captions, parts, shortParts, editedTitle }
+    enum CodingKeys: String, CodingKey { case start, end, question, reason, quote, captions, parts, shortParts, editedTitle, category, feedback }
 }
 
 private struct AnalysisEvent: Decodable {
     let status: String?
     let clips: [DiscussionClip]?
+    let transcript: [DiscussionClip.Caption]?
     let error: String?
 }
 
@@ -95,7 +98,8 @@ extension Editor {
 
     func analysisRevision() -> String? {
         guard let url = try? script("analyze"), let data = try? Data(contentsOf: url) else { return nil }
-        return Data(SHA256.hash(data: data)).base64EncodedString()
+        let highlights = (try? script("highlights")).flatMap { try? Data(contentsOf: $0) } ?? Data()
+        return Data(SHA256.hash(data: data + highlights)).base64EncodedString()
     }
 
     func analyze() {
@@ -120,7 +124,7 @@ extension Editor {
                 analysisStatus = "正在加载本地语音模型…"
                 let revision = analysisRevision()
                 let items = try await runAnalysisProcess(runtime.appendingPathComponent("venv/bin/python").path,
-                    arguments: [try script("analyze").path, source.url.path, String(source.duration)])
+                    arguments: [try script("analyze").path, source.url.path, String(source.duration), source.feedbackID])
                 guard let items else { throw AnalysisFailure(message: "分析未返回结果，请重试。") }
                 if let i = sources.firstIndex(where: { $0.url == source.url }) {
                     sources[i].discussionRevision = revision
@@ -153,6 +157,9 @@ extension Editor {
             if let event = try? JSONDecoder().decode(AnalysisEvent.self, from: Data(line.utf8)) {
                 if let status = event.status { analysisStatus = status }
                 if let error = event.error { reportedError = error }
+                if let transcript = event.transcript, let i = sources.firstIndex(where: { $0.url == analysisURL }) {
+                    sources[i].transcript = transcript
+                }
                 if let result = event.clips { clips = result }
             } else if !line.isEmpty {
                 lastMessage = String(line.prefix(420))
@@ -402,6 +409,7 @@ struct DiscussionPanel: View, TextStyleControls {
 
     @FocusState private var editingTitle: UUID?
     @State private var confirmSetup = false
+    @State private var showRejected = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -418,14 +426,24 @@ struct DiscussionPanel: View, TextStyleControls {
                         Button("AI 一键成片") { render(item, preview: false, draft: true) }
                             .buttonStyle(.borderedProminent)
                     }
-                    Button(editor.clip?.discussion == nil ? "分析争议片段" : "重新分析") {
+                    Button(editor.clip?.discussion == nil ? "分析观点和高光" : "重新分析") {
                         if editor.modelsReady { editor.analyze() } else { confirmSetup = true }
                     }
                 }.disabled(editor.clip == nil)
             }
             if editor.analysisURL != editor.current, let items = editor.clip?.discussion {
+                HStack {
+                    Button("补标选区") { editor.markHighlight() }
+                        .help("在时间线上用 I 和 O 设置范围，再标为值得剪")
+                    if items.contains(where: { $0.feedback == -1 }) {
+                        Button(showRejected ? "隐藏误判" : "查看误判") { showRejected.toggle() }
+                    }
+                }
+                if !items.isEmpty {
+                    Text("值得剪和误判会保存在本机，后续按相似原话调整推荐。").font(.caption).foregroundStyle(.secondary)
+                }
                 if items.isEmpty {
-                    Text("本次未找到可讨论的个人观点或分歧。").foregroundStyle(.secondary)
+                    Text("暂未找到高光。用 I 和 O 标出入点和出点，点击「补标选区」即可加入学习。").foregroundStyle(.secondary)
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
@@ -456,7 +474,7 @@ struct DiscussionPanel: View, TextStyleControls {
                                 }
                             }
                         }
-                        ForEach(items) { item in
+                        ForEach(items.filter { showRejected || $0.feedback != -1 }) { item in
                             VStack(alignment: .leading, spacing: 5) {
                                 let automatic = item.automaticTitle(for: editor.clip?.displayName ?? "主播")
                                 HStack {
@@ -491,6 +509,16 @@ struct DiscussionPanel: View, TextStyleControls {
                                     let range = item.ranges[i]
                                     Text(stamp(range.start) + " – " + stamp(range.end)).font(.caption.monospacedDigit())
                                 }
+                                HStack {
+                                    Text(item.category ?? "讨论观点").foregroundStyle(.mint)
+                                    Spacer()
+                                    Button(item.feedback == 1 ? "撤销采纳" : "值得剪") {
+                                        editor.rate(item, vote: item.feedback == 1 ? 0 : 1)
+                                    }
+                                    Button(item.feedback == -1 ? "撤销误判" : "误判") {
+                                        editor.rate(item, vote: item.feedback == -1 ? 0 : -1)
+                                    }
+                                }.font(.caption).controlSize(.small)
                                 Text(item.reason).font(.caption)
                                 Text("原话 · " + item.quote).font(.caption).foregroundStyle(.secondary).lineLimit(4)
                                 HStack {

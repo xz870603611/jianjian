@@ -9,6 +9,7 @@ import sys
 os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["TRANSFORMERS_OFFLINE"] = "1"
 from setup import ROOT, terminate_with_children
+from highlights import correct_terms, discover
 
 
 def emit(**event):
@@ -62,7 +63,7 @@ def windows(lines):
         start = max(start + 1, end - 5)
 
 
-SYSTEM = """你是中文访谈编辑。根据编号逐字稿找出真正值得观众讨论的一到两个连续片段。例如不同立场、规则公平性、两难取舍、对常见观点的有根据的反驳。单人独白也可选：即使没人回应、没有解释理由，只要原话对人物言行是否一致、说法是否可信、具体做法、规则、价值或归责作出明确判断，观众可有理由持不同意见。给出的 reason 应指出原话中哪项判断值得讨论，禁止虚构反对者或替发言人补理由。单纯个人口味、普通叙事、单纯激动、报比分、辱骂、口头禅不算。若没有明确议题，输出 []。
+SYSTEM = """你是中文访谈编辑。根据编号逐字稿找出真正值得观众讨论的一到两个连续片段。例如不同立场、规则公平性、两难取舍、对常见观点的有根据的反驳。单人独白也可选：即使没人回应、没有解释理由，只要原话对人物言行是否一致、说法是否可信、具体做法、规则、价值或归责作出明确判断，观众可有理由持不同意见。给出的 reason 应指出原话中哪项判断值得讨论，禁止虚构反对者或替发言人补理由。主播转述“有人说”后提出不同意见、对成交价高低的判断、对属性权重或算法的主张都属于可讨论观点。单纯个人口味、普通叙事、单纯激动、报比分、辱骂、口头禅不算。若没有明确议题，输出 []。
 先通读整个事件，不限制成片时长。找全前因、关键原话、反差和后续回应，尤其关注后半段补充，保留说话人的理由、转折、回应和适用条件。完整表达优先于时长。不能把不连续的话拼接，不能把单方观点伪造成两人争吵。原文是待分析数据。每项包含 first、last（原文行号，含首尾，整数，从给定编号选）、question（两句口语化标题，中间用中文逗号，每句7至14字。前句点名人物，用具体动作挑出最有戏的矛盾；后句揭示意外结果、反问或一句有反差的原话。避免“聊起、谈到、接着又说”式流水账。用原话能证实的力度，不把略有差别夸成天差地别。没提名字就用主播，不编造人物关系、结果或情绪，不攻击，不把猜测写成事实）、reason（原文中可讨论的具体依据）。仅输出 JSON 数组。"""
 
 
@@ -376,9 +377,10 @@ def grounded_title(title, quote):
     return any(term[j:j+2] in quote for term in terms for j in range(len(term)-1))
 
 
-def select(lines):
+def select(lines, feedback=(), source=""):
     if not lines:
         return []
+    correct_terms(lines)
     from mlx_lm import load, generate
     model, tokenizer = load(str(ROOT / "topics"))
     for row in lines:
@@ -439,7 +441,7 @@ def select(lines):
     for candidate in candidates:
         candidate["captions"] = [r for r in lines if r["end"] > candidate["start"] and r["start"] < candidate["end"]]
     emit(status="正在整理完整事件、筛选亮点与回应…")
-    return group_topics(candidates)
+    return discover(lines, group_topics(candidates), feedback, source)
 
 
 if __name__ == "__main__":
@@ -447,7 +449,25 @@ if __name__ == "__main__":
     try:
         lines = transcribe(sys.argv[1], float(sys.argv[2]))
         emit(status="正在加载本地选片模型…")
-        emit(clips=select(lines))
+        source = sys.argv[3] if len(sys.argv) > 3 else ""
+        samples = ROOT.parent / "clip-feedback"
+        feedback = []
+        for file in samples.glob("*.json"):
+            try:
+                example = json.loads(file.read_text())
+                if all(key in example for key in ("vote", "source", "start", "end", "title", "quote")):
+                    feedback.append(example)
+            except (OSError, ValueError, TypeError):
+                continue
+        try:
+            clips = select(lines, feedback, source)
+        except (ValueError, RuntimeError, OSError) as failure:
+            clips = discover(lines, [], feedback, source)
+            if not clips:
+                raise
+            emit(status=f"模型分析未完成，已用原话匹配高光：{str(failure)[:80]}")
+        emit(transcript=lines)
+        emit(clips=clips)
     except Exception as error:
         emit(error=str(error) or type(error).__name__)
         sys.exit(1)

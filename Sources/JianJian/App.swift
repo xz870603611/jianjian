@@ -60,7 +60,7 @@ struct Workspace: View {
                 VStack(alignment: .leading, spacing: 16) {
                     Picker("侧栏", selection: $showDiscussion) {
                         Text("素材").tag(false)
-                        Text("讨论片段").tag(true)
+                        Text("AI 高光").tag(true)
                     }.pickerStyle(.segmented).labelsHidden()
                     if showDiscussion {
                         DiscussionPanel(editor: editor)
