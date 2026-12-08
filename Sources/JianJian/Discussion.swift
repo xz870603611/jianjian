@@ -237,6 +237,12 @@ struct DiscussionPanel: View {
     @AppStorage("narratorVoice") private var speaker = "zf_xiaoxiao"
     @AppStorage("isolateVocals") private var isolateVocals = true
     @AppStorage("musicFile") private var musicFile = ""
+    private var selectedMusic: String? {
+        if !musicFile.isEmpty { return musicFile }
+        let localTrack = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/JianJian/Overturn（反转进行曲）.m4a")
+        return FileManager.default.fileExists(atPath: localTrack.path) ? localTrack.path : nil
+    }
     @State private var confirmSetup = false
 
     var body: some View {
@@ -280,7 +286,7 @@ struct DiscussionPanel: View {
                             panel.allowedContentTypes = [.audio]
                             if panel.runModal() == .OK, let url = panel.url { musicFile = url.path }
                         }
-                        Text(musicFile.isEmpty ? "童趣进行曲" : URL(fileURLWithPath: musicFile).lastPathComponent)
+                        Text(selectedMusic.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? "童趣进行曲")
                             .lineLimit(1).truncationMode(.middle)
                         if !musicFile.isEmpty {
                             Button("重置") { musicFile = "" }
@@ -309,7 +315,7 @@ struct DiscussionPanel: View {
                                 }
                                 Button {
                                     editor.finishDiscussion(item.forRender, speaker: speaker,
-                                                            music: musicFile.isEmpty ? nil : musicFile,
+                                                            music: selectedMusic,
                                                             isolateVocals: isolateVocals)
                                 } label: {
                                     Label("生成成片（16:9）…", systemImage: "wand.and.stars")
