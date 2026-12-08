@@ -88,24 +88,35 @@ def captions(item, rows, source_name, intro):
     return cues
 
 
-def intro_art(add, title, intro):
-    first, separator, second = safe(title).partition("，")
-    if separator and first and second:
-        lead, focus = first, second
-    elif len(first) > 15:
-        middle = len(first) // 2
-        lead, focus = first[:middle], first[middle:]
+def ass_color(rgb):
+    # Swift sends sRGB as 0xRRGGBB. ASS stores the three bytes in reverse.
+    return f"&H{rgb & 255:02X}{rgb >> 8 & 255:02X}{rgb >> 16 & 255:02X}&"
+
+
+def intro_art(add, title, intro, color, style):
+    text = safe(title).strip() or "精彩片段"
+    first, _, second = text.partition("，")
+    if first and second and max(len(first), len(second)) <= 18:
+        lines = [first, second]
+    elif len(text) > 13:
+        width = math.ceil(len(text) / (3 if len(text) > 34 else 2))
+        lines = [text[i:i+width] for i in range(0, len(text), width)]
     else:
-        lead, focus = "", first
-    lines = [line.rstrip("。") for line in (lead, focus) if line]
-    size = min(146, 1620 // max(map(len, lines)))
-    for i, line in enumerate(lines):
-        y = 148 + i * (size + 24)
-        start = 0.32 if i else 0
-        position = rf"\an5\pos(960,{y})\fs{size}\b1\shad0\fad(75,150)"
-        motion = r"\fscx96\fscy96\t(0,140,\fscx100\fscy100)"
-        add(start, intro, position + motion + r"\1c&H00DCFF&\3c&H00CEFF&\bord14\blur14\alpha&H66&", line)
-        add(start, intro, position + motion + r"\1c&H00E6FF&\3c&H000000&\bord10", line, 2)
+        lines = [text]
+    # Reserve the bottom half for the speaker. Frame zero must contain all lines.
+    y = 90
+    for line in lines:
+        size = min(135 if len(lines) == 3 else 190, 1640 // len(line))
+        y += size // 2
+        base = rf"\an5\pos(960,{y})\fs{size}\b1\shad0\fad(0,150)\1c{color}"
+        if style == "comic":
+            base += r"\frz2\fax-0.11"
+            add(0, intro, base + r"\bord19\3c&H140C12&\4a&H00&\4c&H140C12&\xshad6\yshad14", line)
+            add(0, intro, base + r"\bord14\3c&HFFFFFF&", line, 2)
+        elif style == "glow":
+            add(0, intro, base + rf"\3c{color}\bord18\blur22", line)
+        add(0, intro, base + r"\3c&H100C10&\bord9", line, 3)
+        y += size // 2 + 44
 
 
 def contrast_pair(cues):
@@ -184,7 +195,7 @@ def belt_animation(add, steps):
         add(at, stop, r"\pos(1226,222)\fs96\bord0\shad0\1c&H54E5FF&" + pop, price, 4)
 
 
-def make_overlay(path, title, cues, duration, accent, sticker, intro, pair):
+def make_overlay(path, title, cues, duration, accent, sticker, intro, pair, appearance=None):
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1920
@@ -201,7 +212,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     events = []
     def add(a,b,style,text,layer=1):
         events.append(f"Dialogue: {layer},{timecode(a)},{timecode(b)},Base,,0,0,0,,{{{style}}}{text}")
-    intro_art(add, title, intro)
+    appearance = appearance or {}
+    style = appearance.get("style", "comic")
+    title_color = ass_color(appearance.get("titleColor", 0xFFE600))
+    subtitle = ass_color(appearance.get("subtitleColor", 0xFFFFFF))
+    emphasis_color = "&H59DDFF&" if subtitle == "&HFFFFFF&" else subtitle
+    price_color = "&H9BEE43&" if subtitle == "&HFFFFFF&" else subtitle
+    intro_art(add, title, intro, title_color, style)
+    caption_style = rf"\pos(960,942)\fs60\bord5\1c{subtitle}\3c&H0D090E&"
+    if style == "comic":
+        caption_style += r"\fax-0.07\shad4\4a&H00&\4c&H0D090E&"
+    elif style == "glow":
+        caption_style += r"\shad0"
     steps = belt_sequence(cues, title)
     if steps:
         belt_animation(add, steps)
@@ -209,10 +231,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     callout_shown = pair is not None or bool(steps)
     for a,b,text in cues:
         line = safe(text)
+        if style == "glow":
+            add(a, min(b, duration), caption_style + rf"\3c{subtitle}\bord8\blur12", line, 0)
         match = emphasis.search(line)
         if match:
             keyword = match.group()
-            line = line[:match.start()] + r"{\1c&H59DDFF&}" + keyword + r"{\1c&HFFFFFF&}" + line[match.end():]
+            line = line[:match.start()] + r"{\1c" + emphasis_color + "}" + keyword + r"{\1c" + subtitle + "}" + line[match.end():]
             # Echo a spoken phrase once, away from the main reaction beat.
             if not callout_shown and a + 1.6 < accent and b - a > 0.7:
                 stop = min(a + 1.15, b, duration)
@@ -223,8 +247,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     keyword + "！", 3)
                 callout_shown = True
         if steps and steps[0][0] <= a < steps[-1][1]:
-            line = line.replace(steps[0][2], r"{\1c&H9BEE43&}" + steps[0][2] + r"{\1c&HFFFFFF&}")
-        add(a,min(b,duration),r"\pos(960,942)\fs58\bord5\shad2",line)
+            line = line.replace(steps[0][2], r"{\1c" + price_color + "}" + steps[0][2] + r"{\1c" + subtitle + "}")
+        add(a,min(b,duration),caption_style,line)
     # An original cut-paper reaction face with an irregular white edge and ink features.
     start, end = accent, min(duration, accent+1.35)
     reaction = next((c for c in cues if re.search("真来了|真的假的|没想到|怎么可能", c[2])
@@ -285,7 +309,7 @@ def render(job, temp):
         separate(job["source"], start, span, temp / "vocals.f32")
         vocal_input = ["-f", "f32le", "-ar", "44100", "-ac", "2", "-i", "vocals.f32"]
         body = "5:a"
-    make_overlay(temp/"overlay.ass",title,cues,intro+span,accent,sticker,intro,pair)
+    make_overlay(temp/"overlay.ass",title,cues,intro+span,accent,sticker,intro,pair,job.get("appearance"))
     preview_time = min(start+max(0,span-intro),start+accent-intro)
     emit(status="正在合成16:9 横屏画面、贴纸和字幕…")
     trim = job.get("trim", {})
@@ -295,12 +319,12 @@ def render(job, temp):
         crop = f"crop=iw:ih-ceil(ih*{top}/2)*2-ceil(ih*{bottom}/2)*2:0:ceil(ih*{top}/2)*2,"
     # Animate the footage before compositing so captions stay fixed and sharp.
     beat = max(0, accent - intro)
-    intro_zoom = f"0.045*(1-cos(PI*t/{intro}))/2"
+    intro_zoom = f"0.045*(1-cos(PI*max(0,t-0.4)/{max(0.1, intro-0.4)}))/2"
     strength = 0.07 if pair else 0.045
     reaction_zoom = f"{strength}*pow(sin(PI*clip((t-{beat:.4f}+0.35)/1.65,0,1)),2)"
     filters = []
     for i in (0,1):
-        timing = f"tpad=stop_mode=clone:stop_duration={intro},trim=duration={intro},eq=brightness=-0.12:saturation=0.82," if i == 0 else ""
+        timing = f"tpad=start_mode=clone:start_duration=0.4:stop_mode=clone:stop_duration={intro},trim=duration={intro},eq=brightness=-0.12:saturation=0.82," if i == 0 else ""
         zoom = intro_zoom if i == 0 else reaction_zoom
         filters.append(
             f"[{i}:v]fps=30,{timing}setpts=PTS-STARTPTS,{crop}"

@@ -5,6 +5,12 @@ import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct TextAppearance: Encodable {
+    let titleColor: Int
+    let subtitleColor: Int
+    let style: String
+}
+
 struct DiscussionClip: Codable, Identifiable {
     struct Caption: Codable { let start: Double; let end: Double; let text: String }
     struct Part: Codable { let start: Double; let end: Double }
@@ -157,7 +163,8 @@ extension Editor {
         return clips
     }
 
-    func finishDiscussion(_ item: DiscussionClip, speaker: String, music: String?, isolateVocals: Bool) {
+    func finishDiscussion(_ item: DiscussionClip, speaker: String, music: String?, isolateVocals: Bool,
+                          appearance: TextAppearance) {
         guard let clip, !exporting, analysisURL == nil else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.mpeg4Movie]
@@ -186,6 +193,7 @@ extension Editor {
                     let speaker: String
                     let music: String?
                     let isolateVocals: Bool
+                    let appearance: TextAppearance
                     let trim: PromoTrim
                 }
                 try files.createDirectory(at: stage, withIntermediateDirectories: false)
@@ -208,7 +216,8 @@ extension Editor {
                 }
                 let request = Job(source: source.path, duration: source == clip.url ? clip.duration : selection.end,
                                   item: selection, title: selection.title(for: clip.displayName),
-                                  speaker: speaker, music: music, isolateVocals: isolateVocals, trim: trim)
+                                  speaker: speaker, music: music, isolateVocals: isolateVocals,
+                                  appearance: appearance, trim: trim)
                 try JSONEncoder().encode(request).write(to: job)
                 _ = try await runAnalysisProcess(runtime.appendingPathComponent("venv/bin/python").path,
                                                  arguments: [try script("finish").path, job.path])
@@ -248,6 +257,24 @@ struct DiscussionPanel: View {
     @ObservedObject var editor: Editor
     @AppStorage("narratorVoice") private var speaker = "zf_xiaoxiao"
     @AppStorage("isolateVocals") private var isolateVocals = true
+    @AppStorage("titleRGB") private var titleColor = 0xFFE600
+    @AppStorage("subtitleRGB") private var subtitleColor = 0xFFFFFF
+    @AppStorage("textStyle") private var style = "comic"
+
+    private func colorBinding(_ rgb: Binding<Int>) -> Binding<Color> {
+        Binding(get: {
+            let value = rgb.wrappedValue
+            return Color(.sRGB, red: Double(value >> 16 & 255) / 255,
+                         green: Double(value >> 8 & 255) / 255, blue: Double(value & 255) / 255)
+        }, set: { color in
+            guard let value = NSColor(color).usingColorSpace(.sRGB) else { return }
+            let red = Int((value.redComponent * 255).rounded())
+            let green = Int((value.greenComponent * 255).rounded())
+            let blue = Int((value.blueComponent * 255).rounded())
+            rgb.wrappedValue = (red << 16) | (green << 8) | blue
+        })
+    }
+
     @AppStorage("musicFile") private var musicFile = ""
     private var selectedMusic: String? {
         if !musicFile.isEmpty { return musicFile }
@@ -275,27 +302,37 @@ struct DiscussionPanel: View {
                 if items.isEmpty {
                     Text("本次未找到可讨论的个人观点或分歧。").foregroundStyle(.secondary)
                 }
-                if !items.isEmpty {
-                    Picker("开场口播", selection: $speaker) {
-                        Text("小贝").tag("zf_xiaobei")
-                        Text("晓晓").tag("zf_xiaoxiao")
-                    }.pickerStyle(.menu)
-                    Toggle("分离原片背景音乐", isOn: $isolateVocals)
-                    HStack {
-                        Button("配乐…") {
-                            let panel = NSOpenPanel()
-                            panel.allowedContentTypes = [.audio]
-                            if panel.runModal() == .OK, let url = panel.url { musicFile = url.path }
-                        }
-                        Text(selectedMusic.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? "童趣进行曲")
-                            .lineLimit(1).truncationMode(.middle)
-                        if !musicFile.isEmpty {
-                            Button("重置") { musicFile = "" }
-                        }
-                    }
-                }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
+                        if !items.isEmpty {
+                            Picker("艺术字", selection: $style) {
+                                Text("漫画立体").tag("comic")
+                                Text("霓虹发光").tag("glow")
+                                Text("经典描边").tag("outline")
+                            }.pickerStyle(.menu)
+                            HStack {
+                                ColorPicker("标题色", selection: colorBinding($titleColor), supportsOpacity: false)
+                                Spacer()
+                                ColorPicker("字幕色", selection: colorBinding($subtitleColor), supportsOpacity: false)
+                            }
+                            Picker("开场口播", selection: $speaker) {
+                                Text("小贝").tag("zf_xiaobei")
+                                Text("晓晓").tag("zf_xiaoxiao")
+                            }.pickerStyle(.menu)
+                            Toggle("分离原片背景音乐", isOn: $isolateVocals)
+                            HStack {
+                                Button("配乐…") {
+                                    let panel = NSOpenPanel()
+                                    panel.allowedContentTypes = [.audio]
+                                    if panel.runModal() == .OK, let url = panel.url { musicFile = url.path }
+                                }
+                                Text(selectedMusic.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? "童趣进行曲")
+                                    .lineLimit(1).truncationMode(.middle)
+                                if !musicFile.isEmpty {
+                                    Button("重置") { musicFile = "" }
+                                }
+                            }
+                        }
                         ForEach(items) { item in
                             VStack(alignment: .leading, spacing: 5) {
                                 let automatic = item.automaticTitle(for: editor.clip?.displayName ?? "主播")
@@ -330,9 +367,11 @@ struct DiscussionPanel: View {
                                         .help("导出卡片标出的时间范围")
                                 }
                                 Button {
+                                    let appearance = TextAppearance(titleColor: titleColor,
+                                                                    subtitleColor: subtitleColor, style: style)
                                     editor.finishDiscussion(item.forRender, speaker: speaker,
                                                             music: selectedMusic,
-                                                            isolateVocals: isolateVocals)
+                                                            isolateVocals: isolateVocals, appearance: appearance)
                                 } label: {
                                     Label("生成成片（16:9）…", systemImage: "wand.and.stars")
                                 }.buttonStyle(.borderedProminent).disabled(editor.analysisURL != nil)
