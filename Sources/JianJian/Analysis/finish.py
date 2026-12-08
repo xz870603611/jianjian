@@ -72,7 +72,9 @@ def captions(item, rows, source_name, intro):
         phrases = []
         for chunk in chunks:
             chunk = chunk.strip()
-            phrases.extend(chunk[i:i+15] for i in range(0, len(chunk), 15))
+            count = max(1, math.ceil(len(chunk) / 16))
+            width = max(1, math.ceil(len(chunk) / count))
+            phrases.extend(chunk[i:i+width] for i in range(0, len(chunk), width))
         start = max(item["start"], row["start"]) - item["start"]
         end = min(item["end"], row["end"]) - item["start"]
         if not phrases or end <= start:
@@ -95,7 +97,7 @@ def intro_art(add, title, intro):
         lead, focus = first[:middle], first[middle:]
     else:
         lead, focus = "", first
-    lines = [line.rstrip("。！") for line in (lead, focus) if line]
+    lines = [line.rstrip("。") for line in (lead, focus) if line]
     size = min(146, 1620 // max(map(len, lines)))
     for i, line in enumerate(lines):
         y = 148 + i * (size + 24)
@@ -141,6 +143,47 @@ def comparison_card(add, pair, duration):
     add(start, end, r"\pos(960,165)\fs62\bord5\shad1\fad(100,180)", "→", 3)
 
 
+def belt_sequence(cues, title):
+    """Match a spoken count-up with a repeated price, without assuming timestamps."""
+    if not re.search(r"腰带|愤怒放下", title + "".join(c[2] for c in cues)):
+        return []
+    steps = []
+    for start, end, text in cues:
+        match = re.search(r"([一二两三123])条.*?([0-9]+多?|[一二三四五六七八九十百千万]+多?)", text)
+        if not match:
+            continue
+        count = {"一": 1, "二": 2, "两": 2, "三": 3}.get(match[1], match[1])
+        if int(count) == 1:
+            steps = [(start, end, match[2])]
+        elif (steps and int(count) == len(steps) + 1 and start - steps[-1][1] < 1
+              and match[2] == steps[0][2]):
+            steps.append((start, end, match[2]))
+            if len(steps) == 3:
+                return steps
+    return []
+
+
+def belt_animation(add, steps):
+    start, end = steps[0][0], steps[-1][1]
+    panel = r"\pos(960,191)\p1\bord5\shad5\1c&H291D1B&\3c&H80D7FF&\fad(90,130)"
+    add(start, end, panel, "m 24 0 l 873 0 898 24 898 166 874 190 24 190 0 166 0 24", 2)
+    add(start, end, r"\pos(1226,139)\fs40\fsp6\bord0\shad0\1c&HE9E5DC&\fad(90,130)", "总价", 3)
+    pop = r"\fscx68\fscy68\t(0,130,\fscx111\fscy111)\t(130,260,\fscx100\fscy100)"
+    for i, (at, stop, price) in enumerate(steps):
+        x = 620 + i * 170
+        if i:
+            add(start, at, rf"\pos({x},193)\p1\bord3\shad0\1c&H433737&\3c&H716160&\fad(100,0)",
+                "m 0 0 l 36 10 104 10 140 0 140 50 104 61 36 61 0 50")
+        icon = rf"\move({x},165,{x},193,0,145)\p1\shad0\fad(55,110)" + pop
+        add(at, end, icon + r"\1c&H4530AB&\3c&HFFFFFF&\bord5",
+            "m 0 0 l 36 10 104 10 140 0 140 50 104 61 36 61 0 50", 3)
+        add(at, end, icon + r"\1c&H4BCFFF&\3c&H122866&\bord4",
+            "m 0 39 l 13 11 31 12 43 0 55 12 73 11 86 39 66 68 43 78 20 68", 4)
+        add(at, end, icon + r"\1c&H9BEE43&\3c&H384420&\bord5",
+            "m 0 22 l 19 0 38 22 19 44", 5)
+        add(at, stop, r"\pos(1226,222)\fs96\bord0\shad0\1c&H54E5FF&" + pop, price, 4)
+
+
 def make_overlay(path, title, cues, duration, accent, sticker, intro, pair):
     header = """[Script Info]
 ScriptType: v4.00+
@@ -159,8 +202,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     def add(a,b,style,text,layer=1):
         events.append(f"Dialogue: {layer},{timecode(a)},{timecode(b)},Base,,0,0,0,,{{{style}}}{text}")
     intro_art(add, title, intro)
-    emphasis = re.compile("血赚|不亏|划算|值得|反对|不同意|但是|不过|没亏|亏了|赚了")
-    callout_shown = pair is not None
+    steps = belt_sequence(cues, title)
+    if steps:
+        belt_animation(add, steps)
+    emphasis = re.compile("真来了|真的假的|够便宜|[一两二三123]条|血赚|不亏|划算|值得|反对|不同意|但是|不过|没亏|亏了|赚了")
+    callout_shown = pair is not None or bool(steps)
     for a,b,text in cues:
         line = safe(text)
         match = emphasis.search(line)
@@ -176,12 +222,22 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 add(a, stop, r"\move(205,332,285,332,0,160)\frz6\fad(65,135)\fs60\bord0\shad0\1c&H28221B&",
                     keyword + "！", 3)
                 callout_shown = True
+        if steps and steps[0][0] <= a < steps[-1][1]:
+            line = line.replace(steps[0][2], r"{\1c&H9BEE43&}" + steps[0][2] + r"{\1c&HFFFFFF&}")
         add(a,min(b,duration),r"\pos(960,942)\fs58\bord5\shad2",line)
     # An original cut-paper reaction face with an irregular white edge and ink features.
     start, end = accent, min(duration, accent+1.35)
-    if pair:
+    reaction = next((c for c in cues if re.search("真来了|真的假的|没想到|怎么可能", c[2])
+                     and (not steps or c[0] >= steps[-1][1] - 0.01)), None)
+    if reaction:
+        start, end = reaction[0], min(duration, reaction[0] + 1.22)
+        burst = r"\move(363,470,363,395,0,170)\frz12\fad(50,140)\fscx55\fscy55\t(0,150,\fscx115\fscy115)\t(150,260,\fscx100\fscy100)"
+        add(start, end, burst + r"\p1\bord7\shad5\1c&H2D5BF9&\3c&HFFFFFF&",
+            "m 0 80 l 63 70 38 9 118 45 156 0 189 43 258 12 234 70 296 90 236 116 260 169 185 143 144 190 115 143 32 173 62 114", 3)
+        add(start, end, burst + r"\fs103\bord6\shad1\1c&HFFFFFF&", "？！", 4)
+    if not steps and pair and not reaction:
         comparison_card(add, pair, duration)
-    elif end-start > 0.2:
+    elif not steps and not reaction and end-start > 0.2:
         anchor = (r"\an7\move(204,360,230,330,0,170)\frz14\fad(55,140)"
                   r"\fscx65\fscy65\t(0,170,\fscx112\fscy112\frz2)"
                   r"\t(170,300,\fscx100\fscy100\frz5)")
@@ -213,6 +269,9 @@ def render(job, temp):
     accent_cue = next((c for c in cues if re.search("不亏|值得|反对|不同意|但是|不过|比.{1,6}好",c[2])),cues[len(cues)//2])
     pair = contrast_pair(cues)
     accent = pair[0] if pair else accent_cue[0]
+    reaction = next((a for a, _, text in cues if "真来了" in text), None)
+    if reaction is not None:
+        accent = reaction
     sticker = "值吗？" if re.search("值|亏|赚|划算",item["quote"]) else "听听理由"
     effects(temp/"effects.wav", intro+span, accent, intro)
     # Cleyton Kauffman, Children's March Theme (CC0), OpenGameArt.
