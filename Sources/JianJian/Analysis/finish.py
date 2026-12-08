@@ -115,7 +115,42 @@ def intro_art(add, title, intro):
         add(start, intro, position + motion + r"\1c&H00E6FF&\3c&H000000&\bord10", line, 2)
 
 
-def make_overlay(path, title, cues, duration, accent, sticker, intro):
+def contrast_pair(cues):
+    """Match an earlier claim and a later qualification in spoken order."""
+    pairs = [
+        (r"最准|还挺准", r"不太一样|不一样|不一致"),
+        (r"血赚|不亏|划算", r"亏了|不值得|太贵"),
+        (r"没问题|没关系|同意了", r"不同意|反对|不行"),
+        (r"羡慕|轻松", r"造谣|造謠|很累|努力"),
+        (r"三十岁|三十整|三十多", r"二十九"),
+    ]
+    for before, after in pairs:
+        first = None
+        for start, _, text in cues:
+            if first:
+                match = re.search(after, text)
+                if match and not text[:match.start()].endswith(("没", "不", "不是")):
+                    return start, first, match[0]
+            match = re.search(before, text)
+            if match and not first and not text[:match.start()].endswith(("没", "不", "不是")):
+                first = match[0]
+    return None
+
+
+def comparison_card(add, pair, duration):
+    start, before, after = pair
+    end = min(duration, start + 2.15)
+    for i, (label, color) in enumerate([(before, "94F3FF"), (after, "B9F778")]):
+        x = 720 + 480 * i
+        show = start + 0.16 * i
+        move = rf"\move({x},193,{x},165,0,170)\fad(95,180)"
+        add(show, end, move + rf"\p1\bord4\3c&H{color}&\1c&H251B13&\1a&H15&\shad3",
+            "m 18 0 l 403 0 385 124 0 124", 2)
+        add(show, end, move + rf"\fs78\bord0\shad0\1c&H{color}&", label, 3)
+    add(start, end, r"\pos(960,165)\fs62\bord5\shad1\fad(100,180)", "→", 3)
+
+
+def make_overlay(path, title, cues, duration, accent, sticker, intro, pair):
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1920
@@ -134,7 +169,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         events.append(f"Dialogue: {layer},{timecode(a)},{timecode(b)},Base,,0,0,0,,{{{style}}}{text}")
     intro_art(add, title, intro)
     emphasis = re.compile("血赚|不亏|划算|值得|反对|不同意|但是|不过|没亏|亏了|赚了")
-    callout_shown = False
+    callout_shown = pair is not None
     for a,b,text in cues:
         line = safe(text)
         match = emphasis.search(line)
@@ -153,7 +188,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         add(a,min(b,duration),r"\pos(960,942)\fs58\bord5\shad2",line)
     # An original cut-paper reaction face with an irregular white edge and ink features.
     start, end = accent, min(duration, accent+1.35)
-    if end-start > 0.2:
+    if pair:
+        comparison_card(add, pair, duration)
+    elif end-start > 0.2:
         anchor = (r"\an7\move(204,360,230,330,0,170)\frz14\fad(55,140)"
                   r"\fscx65\fscy65\t(0,170,\fscx112\fscy112\frz2)"
                   r"\t(170,300,\fscx100\fscy100\frz5)")
@@ -183,11 +220,12 @@ def render(job, temp):
     if not cues:
         raise ValueError("未识别到可用的对白字幕，请选择有清晰原声的片段。")
     accent_cue = next((c for c in cues if re.search("不亏|值得|反对|不同意|但是|不过|比.{1,6}好",c[2])),cues[len(cues)//2])
-    accent = accent_cue[0]
+    pair = contrast_pair(cues)
+    accent = pair[0] if pair else accent_cue[0]
     sticker = "值吗？" if re.search("值|亏|赚|划算",item["quote"]) else "听听理由"
     soundbed(temp/"bed.wav", intro+span,int.from_bytes(hashlib.sha256(item["quote"].encode()).digest()[:4],"big"),accent,intro)
-    make_overlay(temp/"overlay.ass",title,cues,intro+span,accent,sticker,intro)
-    preview_time = min(start+max(0,span-0.12),start+accent-intro)
+    make_overlay(temp/"overlay.ass",title,cues,intro+span,accent,sticker,intro,pair)
+    preview_time = min(start+max(0,span-intro),start+accent-intro)
     emit(status="正在合成16:9 横屏画面、贴纸和字幕…")
     trim = job.get("trim", {})
     top, bottom = trim.get("top", 0), trim.get("bottom", 0)
@@ -197,16 +235,17 @@ def render(job, temp):
     # Animate the footage before compositing so captions stay fixed and sharp.
     beat = max(0, accent - intro)
     intro_zoom = f"0.045*(1-cos(PI*t/{intro}))/2"
-    reaction_zoom = f"0.055*pow(sin(PI*clip((t-{beat:.4f}+0.35)/1.65,0,1)),2)"
+    strength = 0.07 if pair else 0.045
+    reaction_zoom = f"{strength}*pow(sin(PI*clip((t-{beat:.4f}+0.35)/1.65,0,1)),2)"
     filters = []
     for i in (0,1):
         timing = f"tpad=stop_mode=clone:stop_duration={intro},trim=duration={intro},eq=brightness=-0.12:saturation=0.82," if i == 0 else ""
         zoom = intro_zoom if i == 0 else reaction_zoom
         filters.append(
             f"[{i}:v]fps=30,{timing}setpts=PTS-STARTPTS,{crop}"
-            "scale=trunc(ih*dar/2+0.5)*2:ih,setsar=1,"
-            "scale=1920:1080:force_original_aspect_ratio=increase:force_divisible_by=2,"
-            "crop=1920:1080,setsar=1,"
+            "hqdn3d=1.1:0.9:1.6:1.2,scale=trunc(ih*dar/2+0.5)*2:ih:flags=lanczos,setsar=1,"
+            "scale=1920:1080:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos,"
+            "crop=1920:1080,setsar=1,unsharp=5:5:0.42:3:3:0,eq=contrast=1.025:saturation=1.035,"
             f"scale=w='1920+4*round(480*({zoom}))':h=-2:eval=frame,"
             f"crop=1920:1080:exact=1,setsar=1,format=yuv420p[v{i}]"
         )
@@ -220,7 +259,7 @@ def render(job, temp):
     ff(["-ss",str(preview_time),"-t",str(min(intro,start+span-preview_time)),"-i",job["source"],
         "-ss",str(start),"-t",str(span),"-i",job["source"],"-i","voice.wav","-i","bed.wav",
         "-filter_complex_threads","3","-filter_complex",";".join(filters),"-map","[v]","-map","[a]",
-        "-c:v","libx264","-threads","4","-preset","veryfast","-crf","20","-c:a","aac","-b:a","192k",
+        "-c:v","libx264","-threads","4","-preset","fast","-crf","17","-c:a","aac","-b:a","192k",
         "-movflags","+faststart+use_metadata_tags","-metadata",f"title={title}",
         "-metadata","comment=开场含AI合成口播；字幕由语音识别生成。","render.mp4"],temp)
 
