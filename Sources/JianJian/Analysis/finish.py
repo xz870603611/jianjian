@@ -27,9 +27,10 @@ def ff(args, cwd=None):
 
 def hook(item):
     title = headline(item)
-    if not title.endswith(("?", "？")):
-        title = "你认同这个说法吗？"
-    return title, title if len(title) <= 15 else "这个判断，你同意吗？"
+    lead, separator, payoff = title.partition("，")
+    if separator and payoff and len(lead) <= 15:
+        return title, title if len(title) <= 14 else lead
+    return title, title if len(title) <= 15 else "听听主播是怎么说的"
 
 
 def soundbed(path, length, seed, accent):
@@ -73,10 +74,6 @@ def safe(text):
     return re.sub(r"[{}\\\r\n]", "", text).strip()
 
 
-def wrap(text, width):
-    return r"\N".join(text[i:i+width] for i in range(0, len(text), width))
-
-
 def captions(item, rows, source_name):
     cues = []
     for row in rows:
@@ -106,45 +103,27 @@ def captions(item, rows, source_name):
     return cues
 
 
-def intro_words(voice, samples, rate, tempo):
-    text = safe(voice)
-    parts = re.split(r"[，,。！!？?]", text, maxsplit=1)
-    if len(parts) != 2 or not all(parts):
-        return "", text, 0
-    # Align the second line with the end of the pause in the synthesized voice.
-    expected = len(parts[0]) / len(text.rstrip("？?")) * len(samples) / rate
-    size = rate // 100
-    blocks = samples[:len(samples)//size*size].reshape(-1, size)
-    if not len(blocks):
-        return "", text, 0
-    quiet = np.max(np.abs(blocks), axis=1) < 420
-    edges = np.diff(np.r_[False, quiet, False].astype(int))
-    pauses = [end / 100 for start, end in zip(np.where(edges == 1)[0], np.where(edges == -1)[0])
-              if end-start >= 7 and abs(end/100-expected) < 0.38]
-    onset = min(pauses, key=lambda t: abs(t-expected), default=expected)
-    return parts[0], parts[1], min(1.65, max(0.45, 0.08 + onset/tempo))
+def intro_art(add, title):
+    first, separator, second = safe(title).partition("，")
+    if separator and first and second:
+        lead, focus = first, second
+    elif len(first) > 15:
+        middle = len(first) // 2
+        lead, focus = first[:middle], first[middle:]
+    else:
+        lead, focus = "", first
+    lines = [line.rstrip("。！") for line in (lead, focus) if line]
+    size = min(146, 1620 // max(map(len, lines)))
+    for i, line in enumerate(lines):
+        y = 148 + i * (size + 24)
+        start = 0.32 if i else 0
+        position = rf"\an5\pos(960,{y})\fs{size}\b1\shad0\fad(75,150)"
+        motion = r"\fscx96\fscy96\t(0,140,\fscx100\fscy100)"
+        add(start, INTRO, position + motion + r"\1c&H00DCFF&\3c&H00CEFF&\bord14\blur14\alpha&H66&", line)
+        add(start, INTRO, position + motion + r"\1c&H00E6FF&\3c&H000000&\bord10", line, 2)
 
 
-def intro_art(add, title, words):
-    lead, focus, onset = words
-    ink = r"\an5\frz3\fax-0.10\3c&H191221&\4c&H201327&\bord8\shad6\blur0.6\fad(110,180)"
-    if lead:
-        add(0, INTRO, ink + r"\move(930,167,930,145,0,220)\fs92\fsp4", lead)
-    y = 274 if lead else 204
-    size = min(150, 1430 // max(1, len(focus)))
-    motion = r"\fscx92\fscy92\t(0,155,0.65,\fscx102\fscy102)\t(155,300,\fscx100\fscy100)"
-    style = ink + rf"\pos(960,{y})\fs{size}\fsp3\1c&H59DDFF&" + motion
-    add(onset, INTRO, style, focus, 2)
-    width = min(970, int(size * len(focus) * 0.76))
-    baseline = y + int(size * 0.52)
-    stroke = rf"\an7\pos({960-width//2},{baseline})\frz3\p1\bord1\shad1\1c&H59DDFF&\fad(130,190)"
-    add(onset + 0.12, INTRO, stroke,
-        f"m 0 9 b {width//4} 0 {width//2} 0 {width} 6 l {width-28} 11 b {width//2} 7 {width//4} 9 7 21")
-    if not lead and safe(title) != focus:
-        add(0, INTRO, r"\pos(960,920)\fs58\bord5\fad(120,180)", wrap(safe(title), 24))
-
-
-def make_overlay(path, title, words, cues, duration, accent, sticker):
+def make_overlay(path, title, cues, duration, accent, sticker):
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1920
@@ -161,7 +140,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     events = []
     def add(a,b,style,text,layer=1):
         events.append(f"Dialogue: {layer},{timecode(a)},{timecode(b)},Base,,0,0,0,,{{{style}}}{text}")
-    intro_art(add, title, words)
+    intro_art(add, title)
     emphasis = re.compile("血赚|不亏|划算|值得|反对|不同意|但是|不过|没亏|亏了|赚了")
     callout_shown = False
     for a,b,text in cues:
@@ -215,8 +194,7 @@ def render(job, temp):
     sticker = "值吗？" if re.search("值|亏|赚|划算",item["quote"]) else "听听理由"
     soundbed(temp/"bed.wav", INTRO+span,int.from_bytes(hashlib.sha256(item["quote"].encode()).digest()[:4],"big"),accent)
     tempo = max(1.0, spoken / (INTRO-0.17))
-    words = intro_words(voice, samples, rate, tempo)
-    make_overlay(temp/"overlay.ass",title,words,cues,INTRO+span,accent,sticker)
+    make_overlay(temp/"overlay.ass",title,cues,INTRO+span,accent,sticker)
     preview_time = min(start+max(0,span-0.12),start+accent-INTRO)
     emit(status="正在合成16:9 横屏画面、贴纸和字幕…")
     trim = job.get("trim", {})
