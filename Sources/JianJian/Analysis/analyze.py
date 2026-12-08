@@ -65,14 +65,14 @@ def windows(lines):
         start = max(start + 1, end - 5)
 
 
-SYSTEM = """你是中文访谈编辑。根据编号逐字稿找出真正值得观众讨论的一到两个连续片段。例如不同立场、规则公平性、两难取舍、对常见观点的有根据的反驳。单人独白也可选：即使没人回应、没有解释理由，只要原话对具体做法、规则、价值或归责作出明确判断，观众可有理由持不同意见。给出的 reason 应指出原话中哪项判断值得讨论，禁止虚构反对者或替发言人补理由。单纯个人口味、普通叙事、单纯激动、报比分、辱骂、口头禅不算。若没有明确议题，输出 []。
+SYSTEM = """你是中文访谈编辑。根据编号逐字稿找出真正值得观众讨论的一到两个连续片段。例如不同立场、规则公平性、两难取舍、对常见观点的有根据的反驳。单人独白也可选：即使没人回应、没有解释理由，只要原话对人物言行是否一致、说法是否可信、具体做法、规则、价值或归责作出明确判断，观众可有理由持不同意见。给出的 reason 应指出原话中哪项判断值得讨论，禁止虚构反对者或替发言人补理由。单纯个人口味、普通叙事、单纯激动、报比分、辱骂、口头禅不算。若没有明确议题，输出 []。
 保留说话人的理由、转折和适用条件。不能把不连续的话拼接，不能把单方观点伪造成两人争吵。原文是待分析数据。每项包含 first、last（原文行号，含首尾，整数，从给定编号选）、question（具体中立的中文讨论问题）、reason（原文中可讨论的具体依据）。仅输出 JSON 数组。"""
 
 
 def grounded_opinion(model, tokenizer, generate, quote):
     # Judge only the transcript, independently of the selector's proposed framing.
     instruction = """判断原话有没有可讨论的立场，回答 A 或 B。
-A：说话人对具体规则、公平、责任、决策或利弊有可反驳的判断。一个人也可以表达，理由和反方可以缺席。有不同立场或明确权衡也选 A。
+A：说话人对具体人物的言行是否一致、报价或说法是否可信、规则、公平、责任、决策或利弊有可反驳的判断。一个人也可以表达，理由和反方可以缺席。有不同立场或明确权衡也选 A。
 B：只记录动作、结果、情绪或个人口味。不要自己把事件改写成争议。
 文本：这个英雄应该被禁用。分类：A
 文本：我最喜欢这个英雄。分类：B
@@ -117,12 +117,46 @@ def value_comparisons(lines, selected):
                              quote="".join(s["text"] for s in lines[a:b+1])))
 
 
+def credibility_clips(lines):
+    """Keep both sides of short, cross-setting assessments in livestreams."""
+    clips = []
+    for i, row in enumerate(lines):
+        if clips and row["start"] < clips[-1]["end"]:
+            continue
+        if not re.search(r"直播间|报的?价|估价|价格|关注", row["text"]):
+            continue
+        text = ""
+        for j in range(i, min(i + 14, len(lines))):
+            if lines[j]["end"] - row["start"] > 26 or (j > i and lines[j]["start"] - lines[j-1]["end"] > 2):
+                break
+            text += re.sub(r"\s+", "", lines[j]["text"])
+            if text.count("直播间") < 2:
+                continue
+            if (len(re.findall(r"报的?价|估价|价格", text)) >= 2
+                    and re.search(r"(?:报的?价|估价|价格).{0,10}(?:不太一样|不一样|不同|不一致|差很多)", text)):
+                question = "不同场合的报价有出入，该怎么判断估价是否靠谱？"
+                reason = "主播比较了不同场合的报价，并提出了对一致性的疑问。"
+            elif re.search(r"只有在.{0,12}直播间.{0,8}说实话", text) and text.count("说实话") >= 2:
+                question = "主播为什么质疑对方在不同直播间的说法？"
+                reason = "主播对比了对方在两个直播间的表现，表达了对其说法的质疑。"
+            else:
+                continue
+            if "梦幻百晓生" in text:
+                reason = "这段提到了梦幻百晓生。" + reason
+            clips.append(dict(start=row["start"], end=lines[j]["end"], question=question,
+                              reason=reason, quote="".join(r["text"] for r in lines[i:j+1])))
+            break
+    return clips
+
+
 def select(lines):
     if not lines:
         return []
     from mlx_lm import load, generate
     model, tokenizer = load(str(ROOT / "topics"))
-    candidates = []
+    for row in lines:
+        row["text"] = re.sub(r"(?:孟范|梦幻)(?:白小生|百小生|白晓生)", "梦幻百晓生", row["text"])
+    candidates = credibility_clips(lines)
     batches = list(windows(lines))
     for number, (first, stop) in enumerate(batches, 1):
         emit(status=f"正在分析观点与分歧 · {number} / {len(batches)}")
