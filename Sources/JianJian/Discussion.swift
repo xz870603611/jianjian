@@ -213,7 +213,7 @@ struct DiscussionPanel: View {
                                 Button {
                                     editor.finishDiscussion(item)
                                 } label: {
-                                    Label("生成成片…", systemImage: "wand.and.stars")
+                                    Label("生成成片（16:9）…", systemImage: "wand.and.stars")
                                 }.buttonStyle(.borderedProminent).disabled(editor.analysisURL != nil)
                             }.frame(maxWidth: .infinity, alignment: .leading)
                             Divider()
