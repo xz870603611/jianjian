@@ -142,12 +142,13 @@ func stamp(_ seconds: Double) -> String {
         position = min(max(0, value), clip?.duration ?? 0)
         player.seek(to: CMTime(seconds: position, preferredTimescale: 60000), toleranceBefore: .zero, toleranceAfter: .zero)
     }
-    func toggle(remaining: ArraySlice<ClipRange> = []) {
+    func toggle(remaining: ArraySlice<ClipRange> = [], audition: ClipRange? = nil) {
         guard let clip else { return }
         if playing { pause(); return }
-        if position < clip.range.start || position >= clip.range.end - 0.015 { seek(clip.range.start) }
+        let range = audition ?? clip.range
+        if position < range.start || position >= range.end - 0.015 { seek(range.start) }
         if let boundary { player.removeTimeObserver(boundary); self.boundary = nil }
-        let end = clip.range.timeRange.end
+        let end = range.timeRange.end
         boundary = player.addBoundaryTimeObserver(forTimes: [NSValue(time: end)], queue: .main) { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.playing, self.current == clip.url, let i = self.index else { return }

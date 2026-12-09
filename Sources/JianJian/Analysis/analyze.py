@@ -9,7 +9,8 @@ import sys
 os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["TRANSFORMERS_OFFLINE"] = "1"
 from setup import ROOT, terminate_with_children
-from highlights import correct_terms, discover
+from highlights import discover
+from knowledge import correct_terms, references, review_audio
 
 
 def emit(**event):
@@ -38,9 +39,20 @@ def transcribe(path, duration):
                 result = mlx_whisper.transcribe(audio, path_or_hf_repo=str(ROOT / "whisper"), language="zh",
                                                 condition_on_previous_text=False, word_timestamps=True, verbose=None,
                                                 initial_prompt="以下为普通话访谈或视频解说的简体中文逐字稿。")
+                rows = []
                 for seg in result["segments"]:
                     if seg.get("no_speech_prob", 0) < 0.75:
-                        segments.extend(speech_units(seg, offset, min(duration, offset + len(audio) / 16000)))
+                        rows.extend(speech_units(seg, offset, min(duration, offset + len(audio) / 16000)))
+                emit(status="正在校对字幕，复听易错术语和数字…")
+
+                def recognize(samples, prompt):
+                    return mlx_whisper.transcribe(
+                        samples, path_or_hf_repo=str(ROOT / "whisper"), language="zh",
+                        condition_on_previous_text=False, initial_prompt=prompt, temperature=0.0,
+                        verbose=None)["text"]
+
+                review_audio(rows, audio, offset, Path(path).stem, recognize)
+                segments.extend(rows)
             decoder.stdout.close()
             if decoder.wait():
                 raise ValueError("音轨解码失败，请检查素材是否可播放。")
@@ -214,6 +226,8 @@ def speech_units(seg, offset, duration):
             units.append(dict(start=start, end=end, text=token))
             if cut:
                 units[-1]["cutBefore"] = True
+        if word.get("probability", 1) < 0.35 or seg.get("avg_logprob", 0) < -0.75:
+            units[-1]["uncertain"] = True
         cut = False
     return units
 
@@ -419,32 +433,30 @@ def select(lines, feedback=(), source=""):
     correct_terms(lines)
     from mlx_lm import load, generate
     model, tokenizer = load(str(ROOT / "topics"))
-    for row in lines:
-        row["text"] = re.sub(r"(?:孟范|孟化)老王", "梦幻老王", row["text"])
-        row["text"] = re.sub(r"(?:孟范|梦幻)(?:白小生|百小生|白晓生)", "梦幻百晓生", row["text"])
-    # Keep homophone fixes scoped to the equipment appraisal context.
-    if any("腰带" in r["text"] for r in lines) and any("愤怒" in r["text"] for r in lines):
-        for index, row in enumerate(lines):
-            row["text"] = re.sub(r"(笨鹿|分度|分头|分路)放下", "愤怒放下", row["text"])
-            row["text"] = re.sub(r"双[兰栏蓝]子", "双蓝字", row["text"])
-            if "愤怒放下" in "".join(r["text"] for r in lines[max(0, index-5):index]):
-                row["text"] = re.sub(r"(条也是|条加起来)能买(?=\d+多)", r"\1能卖", row["text"])
     candidates = credibility_clips(lines)
     personal_opinions(lines, candidates)
     batches = list(windows(lines))
+    incomplete = False
     for number, (first, stop) in enumerate(batches, 1):
         emit(status=f"正在分析观点与分歧 · {number} / {len(batches)}")
         transcript = "\n".join(f"{i}: {lines[i]['text']}" for i in range(first, stop))
+        knowledge = references(transcript)
+        instruction = SYSTEM
+        if knowledge:
+            instruction += "\n端游术语参考（只用于理解，判断必须来自原话）：" + knowledge
         messages = [
-            dict(role="system", content=SYSTEM),
+            dict(role="system", content=instruction),
             dict(role="user", content=transcript)
         ]
         prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         output = "[" + generate(model, tokenizer, prompt=prompt + "[", max_tokens=550, verbose=False)
         right = output.rfind("]")
-        if right < 1:
-            raise ValueError("模型没有返回完整的候选列表，请重试。")
-        items = json.loads(output[:right+1])
+        try:
+            items = json.loads(output[:right+1])
+        except json.JSONDecodeError:
+            incomplete = True
+            emit(status=f"第 {number} 组模型输出不完整，保留原话匹配结果并继续分析…")
+            continue
         for item in items:
             if not isinstance(item, dict):
                 continue
@@ -477,7 +489,10 @@ def select(lines, feedback=(), source=""):
     for candidate in candidates:
         candidate["captions"] = [r for r in lines if r["end"] > candidate["start"] and r["start"] < candidate["end"]]
     emit(status="正在整理完整事件、筛选亮点与回应…")
-    return discover(lines, group_topics(candidates), feedback, source)
+    clips = discover(lines, group_topics(candidates), feedback, source)
+    if incomplete and not clips:
+        raise ValueError("模型输出不完整，未能完成选片，请重新分析。")
+    return clips
 
 
 if __name__ == "__main__":

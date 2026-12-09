@@ -1,6 +1,7 @@
 """Local Mandarin speech for short hooks."""
 import fcntl
 import json
+import re
 import subprocess
 import sys
 import wave
@@ -27,6 +28,12 @@ def prepare(speaker):
             fetch(("voice", "onnx-community/Kokoro-82M-v1.0-ONNX", REVISION, name))
 
 
+def spoken_title(text):
+    # Separate adjacent measurements in speech only, e.g. “14锻、和17锻”.
+    number = r"(?:\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]+)"
+    return re.sub(rf"({number})(锻|段|级|孔|星|点)(?=\s*和\s*{number}\2)", r"\1\2、", text)
+
+
 def narrate(path, text, speaker, speed=1.0):
     if speaker not in SPEAKERS:
         speaker = SPEAKERS[0]
@@ -34,7 +41,7 @@ def narrate(path, text, speaker, speed=1.0):
     import onnxruntime as ort
     from misaki.zh import ZHG2P
 
-    phones, _ = ZHG2P()(text)
+    phones, _ = ZHG2P()(spoken_title(text))
     vocab = json.loads((VOICE / "tokenizer.json").read_text())["model"]["vocab"]
     tokens = [vocab[c] for c in phones if c in vocab]
     if not tokens or len(tokens) > 509:
@@ -48,7 +55,14 @@ def narrate(path, text, speaker, speed=1.0):
     if not len(active):
         raise ValueError("未生成有效的口播声音。")
     samples = samples[max(0, active[0]-720):active[-1]+2160]
-    pcm = (samples * (27000 / np.max(np.abs(samples)))).astype("<i2")
+    # Ease into the first consonant after the 30 ms lead-in, without moving speech.
+    gain = 27000 / np.max(np.abs(samples))
+    attack = min(round(RATE * 0.065), len(samples) // 2)
+    release = min(round(RATE * 0.012), len(samples) // 2)
+    if attack and release:
+        samples[:attack] *= np.sin(np.linspace(0, np.pi / 2, attack)) ** 2
+        samples[-release:] *= np.cos(np.linspace(0, np.pi / 2, release)) ** 2
+    pcm = (samples * gain).astype("<i2")
     with wave.open(str(path), "wb") as audio:
         audio.setparams((1, 2, RATE, 0, "NONE", ""))
         audio.writeframes(pcm.tobytes())

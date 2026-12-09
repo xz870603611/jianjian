@@ -11,6 +11,7 @@ import imageio_ffmpeg
 import numpy as np
 
 from analyze import emit, headline, transcribe, short_parts
+from knowledge import correct_terms
 from setup import terminate_with_children
 from narration import narrate
 from vocals import separate
@@ -59,12 +60,10 @@ def safe(text):
 
 def captions(item, rows, source_name, intro):
     cues = []
+    rows = [dict(row) for row in rows]
+    correct_terms(rows, source_name)
     for row in rows:
         text = safe(row["text"])
-        # Use the source title to disambiguate homophones in game commentary.
-        for reference, heard in [("貔貅", "皮修"), ("血赚", "血转"), ("神兜兜", "神兽兽")]:
-            if reference in source_name:
-                text = text.replace(heard, reference)
         # Whisper can emit a repeated token for an entire music/noise interval.
         if re.search(r"(.{1,8})\1{6,}", text):
             continue
@@ -474,7 +473,7 @@ def render(job, temp):
     audio = ("[voice]anull[a];[duck]anull[bed]" if draft else
              "[voice][duck][4:a]amix=inputs=3:normalize=0:duration=first,alimiter=limit=0.91:level=0:latency=1[a]")
     filters.extend([f"[v0][v1]concat=n=2:v=1:a=0{overlay}[v]",
-        f"[2:a]loudnorm=I=-13:TP=-1.5:LRA=7,aresample=48000,adelay=80,apad,atrim=duration={intro},aformat=channel_layouts=stereo[intro]",
+        f"[2:a]highpass=f=75,loudnorm=I=-13:TP=-1.5:LRA=7,aresample=48000,adelay=80:all=1,apad,atrim=duration={intro},aformat=channel_layouts=stereo[intro]",
         f"[{body}]loudnorm=I=-16:TP=-1.5:LRA=8,aresample=48000,apad,atrim=duration={span},aformat=channel_layouts=stereo[body]",
         "[intro][body]concat=n=2:v=0:a=1,asplit[voice][key]",
         f"[3:a]atrim=duration={intro+span},asetpts=PTS-STARTPTS,loudnorm=I=-26:TP=-4:LRA=7,"

@@ -16,7 +16,14 @@ struct TextAppearance: Encodable {
 }
 
 struct DiscussionClip: Codable, Identifiable {
-    struct Caption: Codable { let start: Double; let end: Double; let text: String }
+    struct Caption: Codable {
+        let start: Double
+        let end: Double
+        var text: String
+        var proofread: Bool?
+        var original: String?
+        var review: String?
+    }
     struct Part: Codable { let start: Double; let end: Double }
     let parts: [Part]?
     var shortParts: [Part]? = nil
@@ -36,14 +43,15 @@ struct DiscussionClip: Codable, Identifiable {
         for range in ranges {
             for row in captions ?? [] where row.end > range.start && row.start < range.end {
                 rows.append(Caption(start: offset + (max(row.start, range.start) - range.start),
-                                    end: offset + (min(row.end, range.end) - range.start), text: row.text))
+                                    end: offset + (min(row.end, range.end) - range.start), text: row.text,
+                                    proofread: row.proofread))
             }
             offset += range.end - range.start
         }
         return DiscussionClip(parts: nil, captions: captions == nil ? nil : rows, start: 0, end: offset,
                               editedTitle: editedTitle, question: question, reason: reason, quote: quote)
     }
-    let captions: [Caption]?
+    var captions: [Caption]?
     var category: String?
     var feedback: Int?
     let firstID = UUID()
@@ -61,7 +69,7 @@ struct DiscussionClip: Codable, Identifiable {
     }
     let question: String
     let reason: String
-    let quote: String
+    var quote: String
     var id: UUID { firstID }
     enum CodingKeys: String, CodingKey { case start, end, question, reason, quote, captions, parts, shortParts, editedTitle, category, feedback }
 }
@@ -99,7 +107,8 @@ extension Editor {
     func analysisRevision() -> String? {
         guard let url = try? script("analyze"), let data = try? Data(contentsOf: url) else { return nil }
         let highlights = (try? script("highlights")).flatMap { try? Data(contentsOf: $0) } ?? Data()
-        return Data(SHA256.hash(data: data + highlights)).base64EncodedString()
+        let knowledge = (try? script("knowledge")).flatMap { try? Data(contentsOf: $0) } ?? Data()
+        return Data(SHA256.hash(data: data + highlights + knowledge)).base64EncodedString()
     }
 
     func analyze() {
@@ -395,6 +404,29 @@ extension Editor {
         sources[i].discussion?[j].editedTitle = value
     }
 
+    func confirmCaption(_ row: DiscussionClip.Caption, text: String) {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, let index, var source = clip, var transcript = source.transcript,
+              let position = transcript.firstIndex(where: { $0.start == row.start && $0.end == row.end }) else { return }
+        var updated = row
+        updated.original = row.original ?? row.text
+        updated.text = value
+        updated.review = nil
+        updated.proofread = true
+        transcript[position] = updated
+        source.transcript = transcript
+        source.discussion = source.discussion?.map { item in
+            guard var rows = item.captions,
+                  let i = rows.firstIndex(where: { $0.start == row.start && $0.end == row.end }) else { return item }
+            var changed = item
+            rows[i] = updated
+            changed.captions = rows
+            changed.quote = rows.map(\.text).joined()
+            return changed
+        }
+        sources[index] = source
+    }
+
     func chooseDiscussion(_ item: DiscussionClip) {
         guard let i = index, let first = item.ranges.first else { return }
         previewID = item.id
@@ -493,11 +525,22 @@ struct DiscussionPanel: View, TextStyleControls {
                 if !items.isEmpty {
                     Text("值得剪和误判会保存在本机，后续按相似原话调整推荐。").font(.caption).foregroundStyle(.secondary)
                 }
+                let count = editor.clip?.transcript?.count ?? 0
+                let visibleItems = items.filter { showRejected || $0.feedback != -1 }
                 if items.isEmpty {
-                    Text("暂未找到高光。用 I 和 O 标出入点和出点，点击「补标选区」即可加入学习。").foregroundStyle(.secondary)
+                    Text(count == 0 ? "没识别到对白，请检查原声音轨是否清晰。" :
+                         "已转写 \(count) 段对白，暂未匹配到高光。用 I 和 O 标记范围，再点「补标选区」。")
+                        .foregroundStyle(.secondary)
+                } else if visibleItems.isEmpty {
+                    Text("所有候选都已标为误判，点击「查看误判」可恢复。").foregroundStyle(.secondary)
+                } else {
+                    Text("已转写 \(count) 段对白 · \(visibleItems.count) 条候选").font(.caption).foregroundStyle(.mint)
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
+                        if let transcript = editor.clip?.transcript {
+                            CaptionReview(editor: editor, transcript: transcript).id(editor.current)
+                        }
                         if !items.isEmpty {
                             stylePicker("标题艺术字", selection: $titleStyle)
                             stylePicker("字幕艺术字", selection: $subtitleStyle)
@@ -522,7 +565,7 @@ struct DiscussionPanel: View, TextStyleControls {
                                 }
                             }
                         }
-                        ForEach(items.filter { showRejected || $0.feedback != -1 }) { item in
+                        ForEach(visibleItems) { item in
                             VStack(alignment: .leading, spacing: 5) {
                                 let automatic = item.automaticTitle(for: editor.clip?.displayName ?? "主播")
                                 HStack {
@@ -798,5 +841,55 @@ private struct TitleAudition: View {
             throw AnalysisFailure(message: reason ?? "生成口播失败，请重试。")
         }
         return try Data(contentsOf: folder.appendingPathComponent("voice.wav"))
+    }
+}
+
+
+private struct CaptionReview: View {
+    @ObservedObject var editor: Editor
+    let transcript: [DiscussionClip.Caption]
+    @State private var editing: Double?
+    @State private var proposed = ""
+
+    var body: some View {
+        let changes = transcript.filter { $0.original != nil || $0.review != nil }
+        if !changes.isEmpty {
+            DisclosureGroup("字幕校对 · 已修正 \(changes.filter { $0.original != nil }.count) · 待核对 \(changes.filter { $0.review != nil }.count)") {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(changes.indices, id: \.self) { index in
+                        let row = changes[index]
+                        HStack {
+                            Button(stamp(row.start) + "  回听") {
+                                editor.textPreview = .original
+                                editor.seek(row.start)
+                                editor.toggle(audition: ClipRange(start: row.start, end: row.end))
+                            }
+                            Button("校对") {
+                                proposed = row.text
+                                editing = row.start
+                            }
+                        }.controlSize(.small)
+                        if let original = row.original {
+                            Text("初识别 · " + original).foregroundStyle(.secondary)
+                        }
+                        Text("字幕 · " + row.text)
+                        if let review = row.review {
+                            Text(review).foregroundStyle(.orange)
+                        }
+                        if editing == row.start {
+                            TextField("校对字幕", text: $proposed, axis: .vertical)
+                            HStack {
+                                Button("确认字幕") {
+                                    editor.confirmCaption(row, text: proposed)
+                                    editing = nil
+                                }.disabled(proposed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                Button("取消") { editing = nil }
+                            }.controlSize(.small)
+                        }
+                        Divider()
+                    }
+                }.font(.caption)
+            }
+        }
     }
 }

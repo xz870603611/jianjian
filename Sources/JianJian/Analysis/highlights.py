@@ -15,21 +15,6 @@ RATING = re.compile(r"我(?:个人)?(?:觉得|认为|建议|感觉|看来)|在�
 JUDGMENT = re.compile(r"更好|更强|都不如|不如|不该|应该|不值得|没必要|有问题|不公平|不靠谱|更合适|不合理|最重要|不能只|更划算|没用|太贵|太低|高估|低估|不适合|才是")
 
 
-def correct_terms(lines):
-    text = "".join(r["text"] for r in lines)
-    if not (GEAR.search(text) and re.search(r"腰带|特技|畅玩服|梦幻|魔力|熔炼", text)):
-        return
-    replacements = {
-        "双家": "双加", "双加不带好": "双加不太好", "无级别奋动腰带": "无级别愤怒腰带",
-        "无级别白版": "无级别白板", "妙法之护家无级别": "妙法之护加无级别",
-        "磨免双加": "魔敏双加", "振服之宝": "镇服之宝", "三大政府之宝": "三大镇服之宝",
-        "蹭门服": "畅玩服", "唱门服": "畅玩服",
-    }
-    for row in lines:
-        for before, after in replacements.items():
-            row["text"] = row["text"].replace(before, after)
-
-
 def candidate(rows, category, title, reason, cuts=None):
     ranges = [dict(start=rows[0]["start"], end=rows[-1]["end"])]
     return dict(start=rows[0]["start"], end=rows[-1]["end"], captions=rows, parts=ranges,
@@ -63,10 +48,59 @@ def overlap(a, b):
     return common / max(0.01, min(a["end"]-a["start"], b["end"]-b["start"]))
 
 
+RANKED_GEAR = re.compile(r"(?:无级别|神器|神装|特技|腰带|头盔|项链|武器|铠甲|衣服)")
+RANK = re.compile(r"([一二三四五六七八九十\d]+大(?:神器|神装|镇服之宝))之一")
+LEVEL = re.compile(r"(\d+)(段|锻|级|孔|星)")
+DIFFERENCE = re.compile(r"(多|少|增加|减少|提升|降低)了?(\d+点?(?:防御|伤害|速度|攻击|魔力|气血|属性|法伤|耐力))")
+
+
+def comparisons(lines):
+    """Match both alternatives and the stated effect, even across ASR boundaries."""
+    for i, row in enumerate(lines):
+        if not LEVEL.search(row["text"]):
+            continue
+        context = nearby(lines, i, 9)[:4]
+        text = ""
+        for j, part in enumerate(context):
+            text += part["text"]
+            effect = DIFFERENCE.search(text)
+            if not effect:
+                continue
+            levels = LEVEL.findall(text[:effect.start()])
+            if len(levels) < 2:
+                break
+            (a, unit), (b, other) = levels[-2:]
+            if unit != other or a == b or not re.search(r"别人|咱们|相比|对比|换成|就用|比起|从\d+", text):
+                break
+            first = i
+            for k in range(i-1, max(-1, i-5), -1):
+                if lines[k+1]["start"] - lines[k]["end"] > 2 or part["end"] - lines[k]["start"] > 15:
+                    break
+                if RANKED_GEAR.search(lines[k]["text"]):
+                    first = k
+                    break
+            last = i + j + 1
+            if last < len(lines) and lines[last]["start"] - part["end"] < 1.5 and re.search(
+                    r"情况下|前提|除非|只有|如果", lines[last]["text"]):
+                last += 1
+            title = f"{a}{unit}和{b}{unit}差在哪？{effect[0]}"
+            yield candidate(lines[first:last], "专业见解", title, "原话比较了两种配置，给出了具体属性差距。")
+            break
+
+
 def find_highlights(lines):
-    found = []
+    found = list(comparisons(lines))
     for i, row in enumerate(lines):
         text = row["text"]
+        rank = RANK.search(text)
+        if rank and RANKED_GEAR.search(text[:rank.start()]):
+            point = re.sub(r"^(?:给大家说一下|兄弟们|我跟你们说)", "", text).strip("。，, ")
+            found.append(candidate([row], "装备高光", point[:30],
+                                   "说话人把具体装备列入榜单，可以讨论它是否配得上这个排名。"))
+        if RATING.search(text) and re.search(r"都不出|都打不过|都不如|还不如|连.{1,10}都没", text):
+            first = i-1 if i and row["start"] - lines[i-1]["end"] < 1.5 else i
+            found.append(candidate(lines[first:i+1], "个人点评", text.strip("。，, ")[:30],
+                                   "说话人用夸张的对比表达看法，保留前一句交代点评对象。"))
         if DOUBT.search(text):
             context = nearby(lines, i, 38)
             rebuttal = [r for r in context[1:6] if REPLY.search(r["text"])]
@@ -124,9 +158,14 @@ def find_highlights(lines):
             if row not in context:
                 context = [row]
             found.append(candidate(context, "主播反应", text.strip("。，, "), "惊讶、意外或出货反应，保留前后发生的事情。"))
-        if RATING.search(text) and JUDGMENT.search(text) and not re.search(r"我没说|我不觉得|我没有说", text):
+        if RATING.search(text) and not re.search(r"我没说|我不觉得|我没有说", text):
             context = nearby(lines, i, 13)
-            found.append(candidate(context, "个人观点", text.strip("。，, ")[:30], "说话人对做法、价值或取舍表达了明确评价。"))
+            point = text
+            if not JUDGMENT.search(point) and len(context) > 1 and context[1]["start"] - row["end"] < 1.5:
+                point += context[1]["text"]
+            if JUDGMENT.search(point) and not re.search(r"我没说|我不觉得|我没有说", point):
+                found.append(candidate(context, "个人观点", point.strip("。，, ")[:30],
+                                       "说话人对做法、价值或取舍表达了明确评价。"))
     return found
 
 
