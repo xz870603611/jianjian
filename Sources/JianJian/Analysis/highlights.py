@@ -1,5 +1,6 @@
 """Transcript evidence and local, example-based ranking for clip discovery."""
 from collections import Counter
+from knowledge import TOPICS
 import math
 import re
 
@@ -88,10 +89,77 @@ def comparisons(lines):
             break
 
 
+def revised_estimates(lines):
+    """Link a retracted valuation to its original claim and the later estimate."""
+    unit = r"(?:[一两三四五六七八九十\d]+(?:台|辆|套|万|亿))"
+    for i, row in enumerate(lines):
+        denied = re.search(r"(?:没(?:有)?|并未)(?:损失|亏了?|少赚)(?:了)?(" + unit + r"[\u4e00-\u9fff]{0,5})", row["text"])
+        if not denied or i + 1 >= len(lines):
+            continue
+        previous = denied[1].rstrip("了啊吧呢")
+        original = next((j for j in range(i-1, -1, -1)
+                         if row["start"] - lines[j]["end"] <= 55 and previous in lines[j]["text"]
+                         and re.search(r"失去|损失|少赚|亏", lines[j]["text"])), None)
+        if original is None:
+            continue
+        for last in range(i+1, min(len(lines), i+4)):
+            if lines[last]["end"] - row["end"] > 8:
+                break
+            revised = re.search(r"(?:可能|实际|最多|顶多|应该|估计).{0,8}?(?:是|亏|损失|少赚)(?:的?是|了)?(" +
+                                unit + r"[\u4e00-\u9fff]{0,5})", lines[last]["text"])
+            if not revised:
+                continue
+            updated = revised[1].rstrip("了啊吧呢")
+            if updated == previous:
+                break
+            start = original
+            if start and lines[start]["start"] - lines[start-1]["end"] < 1.5 and RANKED_GEAR.search(lines[start-1]["text"]):
+                start -= 1
+            question = f"先说损失{previous}，怎么算完又成了{updated}？"
+            yield candidate(lines[start:last+1], "价格反差", question,
+                            "说话人先估算损失，随后否定原估计并给出新的比喻，可以讨论他的计算前提。")
+            break
+
+
 def find_highlights(lines):
-    found = list(comparisons(lines))
+    found = list(comparisons(lines)) + list(revised_estimates(lines))
     for i, row in enumerate(lines):
         text = row["text"]
+        if re.search(r"对个毛|怎么可能|怎么行|不对吧|那不就|不同意", text):
+            # A quoted strategy and a cost objection may occupy several ASR rows.
+            past = [r for r in lines[max(0, i-5):i] if row["start"] - r["start"] < 13]
+            advice = next((j for j,r in enumerate(past) if re.search(r"就一直|就继续|一直.{1,8}直到|应该一直", r["text"])), None)
+            if advice is not None and re.search(r"亏|赔|成本|烧钱|花钱|钱.{0,4}没", text):
+                context = past[advice:] + [row]
+                if i+1 < len(lines) and lines[i+1]["start"] - row["end"] < 2 and re.search(
+                        r"不是白|成本|因为|要花|得花", lines[i+1]["text"]):
+                    context.append(lines[i+1])
+                subject = past[advice]["text"].strip("，。！？ ")
+                found.append(candidate(context, "观点交锋", f"{subject[:24]}，成本怎么算？",
+                                       "前面提出持续投入的做法，后面以成本和亏损风险反驳。"))
+        skill = next((name for name in TOPICS["装备特技"] if name in text), None)
+        if skill:
+            context = [r for r in lines[max(0,i-3):i+1] if row["end"] - r["start"] <= 14]
+            quote = "".join(r["text"] for r in context)
+            if "简易" in quote and "双蓝字" in quote and re.search(r"出了|白送|开出|鉴定出", quote) and not re.search(
+                    r"要是|如果|会不会|是不是|能不能", quote):
+                first = next((j for j, part in enumerate(context) if "双蓝字" in part["text"] or "简易" in part["text"]), 0)
+                found.append(candidate(context[first:], "装备高光", f"简易加{skill}，主播怎么评价这次出货？",
+                                       "主播回顾鉴定结果，说出了特效与特技组合。"))
+        if re.search(r"影[响響].{0,20}(?:价格|價格|行情|身价|身價)", text) and re.search(r"出[了货貨]|又出|再出", text):
+            first = i-1 if i and row["start"] - lines[i-1]["end"] < 1.5 and re.search(r"不[应應][该該]|不[该該]", lines[i-1]["text"]) else i
+            end = i+1
+            if end < len(lines) and lines[end]["start"] - row["end"] < 1.5 and re.search(r"扔|别出|別出",lines[end]["text"]):
+                end += 1
+            category = "调侃争议" if end > i+1 else "个人观点"
+            found.append(candidate(lines[first:end], category, "又出了同款，原来那件就要掉价？",
+                                   "说话人把新出货与自己装备的估价联系起来，可以讨论这个判断。"))
+        if re.search(r"(?:报|報|说|說|喊)(?:得|的)?高一[点點些]", text):
+            context = nearby(lines, i, 9)[:2]
+            if re.search(r"往外[卖賣]|转[卖手]|轉[賣手]|好[卖賣]|出手", "".join(r["text"] for r in context)):
+                first = i-1 if i and row["start"] - lines[i-1]["end"] < 2 and re.search(r"报价|報價|价格|價格",lines[i-1]["text"]) else i
+                found.append(candidate(lines[first:i+len(context)], "讨论观点", "报价说高一点，转手就好卖吗？",
+                                       "原话把公开报价与之后转卖联系起来，适合讨论报价的参考价值。"))
         rank = RANK.search(text)
         if rank and RANKED_GEAR.search(text[:rank.start()]):
             point = re.sub(r"^(?:给大家说一下|兄弟们|我跟你们说)", "", text).strip("。，, ")
@@ -146,7 +214,7 @@ def find_highlights(lines):
                 last = next((k for k,r in enumerate(context) if PRICE.search(r["text"])), len(context)-1)
                 found.append(candidate(context[:last+1], "装备高光", f"{gear[0]}成交{price[1] or price[2]}，你觉得值吗？",
                                        "原话同时给出了装备特点和成交数字，适合作为估价话题。"))
-            elif re.search(r"刚出|鉴定出|炸出|开出|全服首", text) and not re.search(r"谁有图|听说|能不能|如果|要是", text):
+            elif re.search(r"刚出|鉴定出|炸出|开出|全服首", text) and not re.search(r"谁有图|听说|能不能|如果|要是|是不是|会不会|希望|求求", text):
                 found.append(candidate(context[:3], "装备高光", text.strip("。，, ")[:28], "这里介绍了稀有装备或出货结果。"))
             elif re.search(r"第[一二三四五六七八九十0-9]+大神器", text):
                 rank = re.search(r"第[一二三四五六七八九十0-9]+大神器", text)[0]
@@ -220,7 +288,7 @@ def discover(lines, groups, feedback=(), source=""):
             text = "".join(r["text"] for r in context)
             if len(text) >= 8 and preference(text, examples) >= 0.32 and not any(overlap(c, dict(start=row["start"], end=context[-1]["end"])) > 0.55 for c in candidates):
                 candidates.append(candidate(context, "相似高光", row["text"].strip("。，, ")[:28], "与之前标为值得剪的原话相似，请核对语境。"))
-    priority = {"观点交锋": 6, "价格反差": 5, "讨论观点": 4, "个人观点": 4, "专业见解": 3, "主播反应": 2}
+    priority = {"观点交锋": 6, "调侃争议": 5, "价格反差": 5, "讨论观点": 4, "个人观点": 4, "专业见解": 3, "主播反应": 2}
     for c in candidates:
         exact = next((f for f in local if abs(f["start"]-c["start"]) < 0.005 and abs(f["end"]-c["end"]) < 0.005), None)
         vote = exact["vote"] if exact else 0

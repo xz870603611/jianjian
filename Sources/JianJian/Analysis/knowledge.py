@@ -8,7 +8,7 @@ from difflib import SequenceMatcher
 # Streamer names and recognition variants come from local commentary.
 TOPICS = {
     "装备特技": ("笑里藏刀", "晶清诀", "罗汉金钟", "放下屠刀", "破血狂攻", "破碎无双",
-               "野兽之力", "水清诀", "玉清诀", "慈航普度", "四海升平", "妙法之护",
+               "伯牙绝弦", "野兽之力", "水清诀", "玉清诀", "慈航普度", "四海升平", "妙法之护",
                "流云诀", "凝滞术", "光辉之甲", "破甲术", "弱点击破", "琴音三叠"),
     "装备特效": ("无级别", "愤怒腰带", "永不磨损", "简易", "神佑", "专用装备"),
     "装备属性": ("双蓝字", "魔敏双加", "双加", "熔炼", "白板", "初伤", "总伤", "灵饰", "锻数"),
@@ -56,12 +56,23 @@ def correct_terms(rows, source=""):
         local = "".join(texts[max(0, i-3):i+4])
         context = source + " " + local
         text = texts[i]
+        if "愤怒破碎" in context and re.search(r"腰带|装备|出货|价格|價格", context):
+            text = text.replace("奔動破碎", "愤怒破碎").replace("奔动破碎", "愤怒破碎")
         if in_game(context):
+            if "伯牙绝弦" in source and re.search(r"伯雅决闲|伯牙决弦|伯牙绝闲", local):
+                text = re.sub(r"伯雅决闲|伯牙决弦|伯牙绝闲", "伯牙绝弦", text)
+                text = text.replace("一家伯牙绝弦", "加伯牙绝弦")
+            if "双蓝字" in source:
+                text = text.replace("逆天的双丸子", "逆天的双蓝字")
+                if "简易" in source and "双丸子" in local:
+                    text = text.replace("除了剪一", "出了简易")
             for term, variants in ALIASES.items():
                 if term == "愤怒放下" and "腰带" not in context:
                     continue
                 for variant in variants:
                     text = text.replace(variant, term)
+            if "宾利" in source and re.search(r"路虎|老头乐", local):
+                text = re.sub(r"(?<=一台)兵力|(?<=从)兵力(?=变成)", "宾利", text)
             if EQUIPMENT.search(context) or re.search(r"藏[刀导]头", local):
                 text = re.sub(r"双家(?=不|的衣服|属性|装备)", "双加", text).replace("双加不带好", "双加不太好")
                 text = re.sub(r"(?<=无级别)分路(?=的话|特技|腰带)", "愤怒", text)
